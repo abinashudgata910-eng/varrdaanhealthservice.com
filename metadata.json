@@ -1,6 +1,8 @@
 {
-  "name": "Aangan Craft — Indian E-Commerce Store & Launch Kit",
+  "name": "Vardaan health",
   "description": "A mobile-first Indian craft e-commerce storefront with localStorage cart, UPI and WhatsApp checkout, interactive discovery brief builder, and plain HTML/CSS/JS static site exporter.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }
