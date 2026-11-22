@@ -17,6 +17,10 @@ import {
   type WhatsAppNotificationEvent,
   type WhatsAppProvider,
 } from './src/server/whatsappService.ts';
+import {
+  extractIndianPincodeFromAddressComponents,
+  isValidCoordinatePair,
+} from './src/utils/mapsHelpers.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,6 +61,21 @@ function resolvePublicSiteBase(): string {
   return CANONICAL_SITE_URL;
 }
 
+function resolveGoogleMapsApiKey(): string {
+  const candidates = [
+    process.env.VITE_GOOGLE_MAPS_API_KEY,
+    process.env.GOOGLE_MAPS_PLATFORM_API_KEY,
+    process.env.GOOGLE_MAPS_API_KEY,
+  ];
+  for (const candidate of candidates) {
+    const clean = String(candidate || '').trim();
+    if (clean && !clean.startsWith('YOUR_') && !clean.startsWith('MY_')) {
+      return clean;
+    }
+  }
+  return '';
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -92,6 +111,112 @@ async function startServer() {
         .join('\n') +
       `\n</urlset>\n`;
     res.type('application/xml; charset=utf-8').send(xml);
+  });
+
+  // =========================================================================
+  // Google Maps Platform Config & Reverse Geocoding REST Proxy (No CORS / Zero Legacy JS)
+  // =========================================================================
+
+  app.get('/api/maps/config', (_req, res) => {
+    const apiKey = resolveGoogleMapsApiKey();
+    res.json({
+      configured: Boolean(apiKey),
+      apiKey: apiKey || null,
+    });
+  });
+
+  app.get('/api/maps/reverse-geocode', async (req, res) => {
+    if (!checkRateLimit(`maps-revgeo:${req.ip || 'unknown'}`, 40, 10 * 60 * 1000)) {
+      res.status(429).json({
+        ok: false,
+        quotaExceeded: true,
+        error: 'Too many location lookups. Please wait a moment and try again.',
+      });
+      return;
+    }
+
+    const lat = Number(req.query.lat);
+    const lng = Number(req.query.lng);
+    if (!isValidCoordinatePair(lat, lng)) {
+      res.status(400).json({ ok: false, error: 'Invalid latitude or longitude.' });
+      return;
+    }
+
+    const apiKey = resolveGoogleMapsApiKey();
+    if (!apiKey) {
+      res.status(503).json({
+        ok: false,
+        error: 'Google Maps API key is not configured on the server.',
+      });
+      return;
+    }
+
+    try {
+      const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+      url.searchParams.set('latlng', `${lat.toFixed(6)},${lng.toFixed(6)}`);
+      url.searchParams.set('language', 'en');
+      url.searchParams.set('region', 'in');
+      url.searchParams.set('key', apiKey);
+
+      const upstream = await fetch(url.toString());
+      const payload = (await upstream.json().catch(() => null)) as {
+        status?: string;
+        error_message?: string;
+        results?: Array<{
+          formatted_address?: string;
+          address_components?: Array<{
+            long_name?: string;
+            short_name?: string;
+            types?: string[];
+          }>;
+        }>;
+      } | null;
+
+      if (
+        upstream.status === 429 ||
+        payload?.status === 'OVER_QUERY_LIMIT' ||
+        payload?.status === 'OVER_DAILY_LIMIT'
+      ) {
+        res.status(429).json({
+          ok: false,
+          quotaExceeded: true,
+          error: 'Google Maps Platform quota reached.',
+        });
+        return;
+      }
+
+      const first = payload?.results?.[0];
+      if (!first?.formatted_address) {
+        res.json({
+          ok: false,
+          error: 'No street address found for this pin. Please enter your address manually.',
+        });
+        return;
+      }
+
+      const pincode = extractIndianPincodeFromAddressComponents(
+        first.address_components,
+        first.formatted_address
+      );
+      const neighborhoodComp = first.address_components?.find(
+        (c) =>
+          c.types?.includes('sublocality_level_1') ||
+          c.types?.includes('neighborhood') ||
+          c.types?.includes('locality')
+      );
+
+      res.json({
+        ok: true,
+        formattedAddress: first.formatted_address,
+        pincode,
+        placeName: neighborhoodComp?.long_name || '',
+      });
+    } catch {
+      res.status(502).json({
+        ok: false,
+        error: 'Unable to reach Google Maps Geocoding service right now.',
+      });
+    }
   });
 
   // =========================================================================

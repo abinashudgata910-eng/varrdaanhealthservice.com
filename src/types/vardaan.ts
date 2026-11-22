@@ -50,6 +50,12 @@ export interface VardaanUser {
   updatedAtMs: number;
 }
 
+export type PaymentMethod = 'online_upi' | 'cod';
+
+export type SettlementType = 'customer_online_upi' | 'partner_cod_settlement';
+
+export type SettlementStatus = 'pending_verification' | 'verified' | 'rejected';
+
 export interface ServiceRequestRecord {
   requestId: string;
   customerId: string;
@@ -58,8 +64,11 @@ export interface ServiceRequestRecord {
   serviceType: ServiceType;
   address: string;
   pincode: string;
+  latitude?: number;
+  longitude?: number;
   notes: string;
   prescriptionPhotoDataUrl?: string;
+  paymentMethod?: PaymentMethod;
   status: RequestStatus;
   assignedPartnerId: string;
   assignedPartnerName: string;
@@ -67,6 +76,28 @@ export interface ServiceRequestRecord {
   assignedDoctorId: string;
   assignedDoctorName: string;
   slaMinutes: 60;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface PaymentSettlementRecord {
+  settlementId: string;
+  settlementType: SettlementType;
+  requestId: string;
+  submittedByUid: string;
+  submittedByName: string;
+  submittedByPhone: string;
+  submittedByRole: UserRole;
+  amountInr: number;
+  utrNumber: string;
+  upiIdPaidTo: string;
+  notes: string;
+  receiptPhotoName?: string;
+  receiptPhotoDataUrl?: string;
+  status: SettlementStatus;
+  adminNote?: string;
+  verifiedByName?: string;
+  verifiedAtMs?: number;
   createdAtMs: number;
   updatedAtMs: number;
 }
@@ -90,5 +121,7 @@ export interface ServiceBookingPayload {
   address: string;
   pincode: string;
   notes: string;
+  paymentMethod?: PaymentMethod;
   prescriptionPhotoDataUrl?: string;
 }
+

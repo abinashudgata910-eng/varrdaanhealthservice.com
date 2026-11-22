@@ -200,6 +200,108 @@
         }
       },
       "required": ["uid", "email", "createdAt"]
+    },
+    "PaymentSettlement": {
+      "title": "PaymentSettlement",
+      "description": "Online UPI customer payment or Health/Delivery Partner COD cash settlement submitted via Union Bank of India UPI QR (vardaanhealthcare@uboi) and controlled by Admin.",
+      "type": "object",
+      "properties": {
+        "settlementId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "settlementType": {
+          "type": "string",
+          "enum": ["customer_online_upi", "partner_cod_settlement"]
+        },
+        "requestId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "submittedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "submittedByName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "submittedByPhone": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 15,
+          "pattern": "^[6-9][0-9]{9}$"
+        },
+        "submittedByRole": {
+          "type": "string",
+          "enum": ["customer", "health_partner", "delivery_partner", "doctor", "admin"]
+        },
+        "amountInr": {
+          "type": "number"
+        },
+        "utrNumber": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 40,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "upiIdPaidTo": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "receiptPhotoName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "receiptPhotoDataUrl": {
+          "type": "string",
+          "maxLength": 180000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_verification", "verified", "rejected"]
+        },
+        "adminNote": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "verifiedByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "settlementId",
+        "settlementType",
+        "requestId",
+        "submittedByUid",
+        "submittedByName",
+        "submittedByPhone",
+        "submittedByRole",
+        "amountInr",
+        "utrNumber",
+        "upiIdPaidTo",
+        "notes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -214,6 +316,10 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Trusted administrator UIDs authorized to approve or terminate doctors, health partners, and delivery partners."
+    },
+    "/settlements/{settlementId}": {
+      "schema": { "$ref": "#/entities/PaymentSettlement" },
+      "description": "Customer online UPI payments and Health/Delivery Partner COD settlements submitted via Vardaan Health Care Union Bank UPI QR and verified/controlled by Admin."
     }
   }
 }

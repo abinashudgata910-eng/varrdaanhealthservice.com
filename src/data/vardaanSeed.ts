@@ -1,4 +1,9 @@
-import { ServiceRequestRecord, VardaanUser } from '../types/vardaan';
+import {
+  PaymentSettlementRecord,
+  ServiceRequestRecord,
+  VardaanUser,
+} from '../types/vardaan';
+import { VARDAAN_UPI } from '../utils/settlements';
 
 function makeDocumentSvgDataUrl(title: string, idNumber: string, holder: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="520" height="320" viewBox="0 0 520 320">
@@ -166,6 +171,7 @@ export const SEED_SERVICE_REQUESTS: ServiceRequestRecord[] = [
     address: 'Plot 142, Saheed Nagar, Near Rupali Square, Bhubaneswar',
     pincode: '751007',
     notes: 'Telma 40mg (2 strips), Ecosprin 75mg, digital thermometer. Urgent evening dose.',
+    paymentMethod: 'cod',
     status: 'en_route',
     assignedPartnerId: 'dp-rakesh-01',
     assignedPartnerName: 'Rakesh Sahoo',
@@ -185,6 +191,7 @@ export const SEED_SERVICE_REQUESTS: ServiceRequestRecord[] = [
     address: 'Flat 3B, Jaydev Vihar Residency, Bhubaneswar',
     pincode: '751013',
     notes: 'Post-discharge cardiac monitor, 5L oxygen concentrator, and ICU nurse shift setup.',
+    paymentMethod: 'cod',
     status: 'assigned',
     assignedPartnerId: 'hp-sunita-01',
     assignedPartnerName: 'Sunita Mohanty, RN',
@@ -204,6 +211,7 @@ export const SEED_SERVICE_REQUESTS: ServiceRequestRecord[] = [
     address: 'House 28, Patia Kanan Vihar Phase 2, Bhubaneswar',
     pincode: '751024',
     notes: 'Fasting HbA1c, Lipid Profile, CBC, and Thyroid panel for senior citizen.',
+    paymentMethod: 'online_upi',
     status: 'requested',
     assignedPartnerId: '',
     assignedPartnerName: '',
@@ -215,3 +223,58 @@ export const SEED_SERVICE_REQUESTS: ServiceRequestRecord[] = [
     updatedAtMs: now - 8 * 60 * 1000,
   },
 ];
+
+export const SEED_SETTLEMENTS: PaymentSettlementRecord[] = [
+  {
+    settlementId: 'STL-1742001001-4821',
+    settlementType: 'partner_cod_settlement',
+    requestId: 'VH-40218',
+    submittedByUid: 'dp-rakesh-01',
+    submittedByName: 'Rakesh Sahoo',
+    submittedByPhone: '9040119822',
+    submittedByRole: 'delivery_partner',
+    amountInr: 785,
+    utrNumber: '432910884721',
+    upiIdPaidTo: VARDAAN_UPI.upiId,
+    notes: 'COD cash collected for Telma 40mg + thermometer delivery, settled via Union Bank QR.',
+    status: 'pending_verification',
+    createdAtMs: now - 45 * 60 * 1000,
+    updatedAtMs: now - 45 * 60 * 1000,
+  },
+  {
+    settlementId: 'STL-1742000800-3109',
+    settlementType: 'partner_cod_settlement',
+    requestId: 'VH-40219',
+    submittedByUid: 'hp-sunita-01',
+    submittedByName: 'Sunita Mohanty, RN',
+    submittedByPhone: '9861445012',
+    submittedByRole: 'health_partner',
+    amountInr: 2500,
+    utrNumber: '432899124508',
+    upiIdPaidTo: VARDAAN_UPI.upiId,
+    notes: 'Home ICU Day-1 COD deposit collected from patient family & transferred to vardaanhealthcare@uboi.',
+    status: 'pending_verification',
+    createdAtMs: now - 95 * 60 * 1000,
+    updatedAtMs: now - 95 * 60 * 1000,
+  },
+  {
+    settlementId: 'STL-1741995000-7740',
+    settlementType: 'customer_online_upi',
+    requestId: 'VH-40220',
+    submittedByUid: 'cust-demo-01',
+    submittedByName: 'Abinash Udgata',
+    submittedByPhone: '9861312048',
+    submittedByRole: 'customer',
+    amountInr: 899,
+    utrNumber: '432877654321',
+    upiIdPaidTo: VARDAAN_UPI.upiId,
+    notes: 'Paid online via Vardaan Health Union Bank UPI QR for Fasting HbA1c & Thyroid panel.',
+    status: 'verified',
+    verifiedByName: 'Vardaan Admin Desk',
+    verifiedAtMs: now - 120 * 60 * 1000,
+    adminNote: 'Confirmed in Union Bank of India statement.',
+    createdAtMs: now - 150 * 60 * 1000,
+    updatedAtMs: now - 120 * 60 * 1000,
+  },
+];
+

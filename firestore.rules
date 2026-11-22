@@ -183,6 +183,64 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    // Validation Blueprint: PaymentSettlement
+    function isValidSettlement(data) {
+      return data.keys().hasAll([
+          'settlementId',
+          'settlementType',
+          'requestId',
+          'submittedByUid',
+          'submittedByName',
+          'submittedByPhone',
+          'submittedByRole',
+          'amountInr',
+          'utrNumber',
+          'upiIdPaidTo',
+          'notes',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'settlementId',
+          'settlementType',
+          'requestId',
+          'submittedByUid',
+          'submittedByName',
+          'submittedByPhone',
+          'submittedByRole',
+          'amountInr',
+          'utrNumber',
+          'upiIdPaidTo',
+          'notes',
+          'receiptPhotoName',
+          'receiptPhotoDataUrl',
+          'status',
+          'adminNote',
+          'verifiedByName',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.settlementId) &&
+        data.settlementType in ['customer_online_upi', 'partner_cod_settlement'] &&
+        isValidId(data.requestId) &&
+        isValidId(data.submittedByUid) &&
+        data.submittedByName is string && data.submittedByName.size() >= 2 && data.submittedByName.size() <= 100 &&
+        data.submittedByPhone is string && data.submittedByPhone.size() == 10 && data.submittedByPhone.matches('^[6-9][0-9]{9}$') &&
+        data.submittedByRole in ['customer', 'health_partner', 'delivery_partner', 'doctor', 'admin'] &&
+        data.amountInr is number && data.amountInr >= 1 && data.amountInr <= 500000 &&
+        data.utrNumber is string && data.utrNumber.size() >= 6 && data.utrNumber.size() <= 40 && data.utrNumber.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.upiIdPaidTo is string && data.upiIdPaidTo.size() >= 3 && data.upiIdPaidTo.size() <= 80 &&
+        data.notes is string && data.notes.size() <= 400 &&
+        (!('receiptPhotoName' in data) || (data.receiptPhotoName is string && data.receiptPhotoName.size() <= 160)) &&
+        (!('receiptPhotoDataUrl' in data) || (data.receiptPhotoDataUrl is string && data.receiptPhotoDataUrl.size() <= 180000)) &&
+        data.status in ['pending_verification', 'verified', 'rejected'] &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+        (!('verifiedByName' in data) || (data.verifiedByName is string && data.verifiedByName.size() <= 100)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // Collection: /users/{userId} (PII Isolated: Owner or Admin only)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -295,6 +353,52 @@ service cloud.firestore {
       allow create: if isValidId(adminId) && isAdmin() && isValidAdminRecord(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(adminId) && isAdmin();
+    }
+
+    // Collection: /settlements/{settlementId} (Online UPI Payments & Partner COD Settlements)
+    match /settlements/{settlementId} {
+      allow get: if isValidId(settlementId) && isVerifiedUser() && (
+        isAdmin() ||
+        existing().submittedByUid == request.auth.uid
+      );
+
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        resource.data.submittedByUid == request.auth.uid
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(settlementId) &&
+        isValidSettlement(incoming()) &&
+        incoming().settlementId == settlementId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().submittedByUid == request.auth.uid &&
+            incoming().status == 'pending_verification' &&
+            !('adminNote' in incoming()) &&
+            !('verifiedByName' in incoming())
+          )
+        );
+
+      allow update: if isVerifiedUser() &&
+        isValidId(settlementId) &&
+        isValidSettlement(incoming()) &&
+        incoming().settlementId == existing().settlementId &&
+        incoming().submittedByUid == existing().submittedByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status',
+          'adminNote',
+          'verifiedByName',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(settlementId) && isAdmin();
     }
   }
 }

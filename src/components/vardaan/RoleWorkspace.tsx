@@ -13,8 +13,10 @@ import {
 } from 'lucide-react';
 import {
   ApprovalStatus,
+  PaymentSettlementRecord,
   RequestStatus,
   ServiceRequestRecord,
+  SettlementStatus,
   VardaanUser,
 } from '../../types/vardaan';
 import { changePasswordApi } from '../../utils/authClient';
@@ -28,11 +30,13 @@ import {
 } from '../../utils/vardaan';
 import { AdminDashboard } from './AdminDashboard';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
+import { SettlementSubmitPanel } from './SettlementSubmitPanel';
 
 interface RoleWorkspaceProps {
   currentUser: VardaanUser;
   users: VardaanUser[];
   requests: ServiceRequestRecord[];
+  settlements: PaymentSettlementRecord[];
   nowMs: number;
   sessionToken: string | null;
   onSignOut: () => void;
@@ -46,18 +50,30 @@ interface RoleWorkspaceProps {
     requestId: string,
     patch: Partial<ServiceRequestRecord>
   ) => Promise<void>;
+  onCreateSettlement: (record: PaymentSettlementRecord) => Promise<void>;
+  onUpdateSettlementStatus: (
+    settlementId: string,
+    status: SettlementStatus,
+    adminNote?: string,
+    verifiedByName?: string
+  ) => Promise<void>;
+  onDeleteSettlement: (settlementId: string) => Promise<void>;
 }
 
 export function RoleWorkspace({
   currentUser,
   users,
   requests,
+  settlements,
   nowMs,
   sessionToken,
   onSignOut,
   onBookNew,
   onUpdatePartnerStatus,
   onUpdateRequest,
+  onCreateSettlement,
+  onUpdateSettlementStatus,
+  onDeleteSettlement,
 }: RoleWorkspaceProps) {
   const [showChangePwd, setShowChangePwd] = useState(false);
   const [currentPwd, setCurrentPwd] = useState('');
@@ -393,11 +409,16 @@ export function RoleWorkspace({
       {liveUser.role === 'admin' && !isTerminated && (
         <div className="mt-8">
           <AdminDashboard
+            currentAdminName={liveUser.fullName}
             users={users}
             requests={requests}
+            settlements={settlements}
             nowMs={nowMs}
             onUpdatePartnerStatus={onUpdatePartnerStatus}
             onAssignRequest={onUpdateRequest}
+            onCreateSettlement={onCreateSettlement}
+            onUpdateSettlementStatus={onUpdateSettlementStatus}
+            onDeleteSettlement={onDeleteSettlement}
           />
         </div>
       )}
@@ -500,6 +521,12 @@ export function RoleWorkspace({
                           {req.assignedDoctorName
                             ? ` · Doctor: ${req.assignedDoctorName}`
                             : ''}
+                          {' · Payment: '}
+                          <span className="font-semibold text-slate-700">
+                            {req.paymentMethod === 'online_upi'
+                              ? 'Online UPI'
+                              : 'Cash on Delivery (COD)'}
+                          </span>
                         </p>
                       </div>
 
@@ -555,6 +582,28 @@ export function RoleWorkspace({
                 );
               })}
             </div>
+          )}
+
+          {/* Customer Online UPI QR Payment OR Health/Delivery Partner COD Settlement QR */}
+          {liveUser.role === 'customer' && (
+            <SettlementSubmitPanel
+              mode="customer"
+              currentUser={liveUser}
+              relatedRequests={visibleRequests}
+              settlements={settlements}
+              onCreateSettlement={onCreateSettlement}
+            />
+          )}
+
+          {(liveUser.role === 'health_partner' ||
+            liveUser.role === 'delivery_partner') && (
+            <SettlementSubmitPanel
+              mode="partner_cod"
+              currentUser={liveUser}
+              relatedRequests={visibleRequests}
+              settlements={settlements}
+              onCreateSettlement={onCreateSettlement}
+            />
           )}
         </div>
       )}

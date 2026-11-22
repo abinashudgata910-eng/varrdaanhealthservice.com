@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   onSnapshot,
   query,
@@ -12,6 +13,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { ErrorBoundary } from './components/vardaan/ErrorBoundary';
+import { GoogleMapsProvider } from './components/vardaan/GoogleMapsContext';
 import { OtpAuthPortal } from './components/vardaan/OtpAuthPortal';
 import { RoleWorkspace } from './components/vardaan/RoleWorkspace';
 import { ServiceBookingView } from './components/vardaan/ServiceBookingView';
@@ -19,7 +21,12 @@ import { VardaanContact } from './components/vardaan/VardaanContact';
 import { VardaanFooter } from './components/vardaan/VardaanFooter';
 import { VardaanHeader } from './components/vardaan/VardaanHeader';
 import { VardaanHome } from './components/vardaan/VardaanHome';
-import { SEED_SERVICE_REQUESTS, SEED_USERS } from './data/vardaanSeed';
+import {
+  SEED_SERVICE_REQUESTS,
+  SEED_SETTLEMENTS,
+  SEED_USERS,
+} from './data/vardaanSeed';
+import { SelectedMapLocation } from './utils/mapsHelpers';
 import {
   auth,
   db,
@@ -30,17 +37,22 @@ import {
 import {
   AppView,
   ApprovalStatus,
+  PaymentSettlementRecord,
   ServiceRequestRecord,
   ServiceType,
+  SettlementStatus,
+  SettlementType,
   UserRole,
   VardaanUser,
   WhatsAppLoginVerification,
 } from './types/vardaan';
+import { VARDAAN_UPI } from './utils/settlements';
 import { getServiceLabel, ROLE_LABELS } from './utils/vardaan';
 import { sendWhatsAppNotificationApi } from './utils/whatsappClient';
 
 const USERS_STORAGE_KEY = 'vardaan_users_v1';
 const REQUESTS_STORAGE_KEY = 'vardaan_requests_v1';
+const SETTLEMENTS_STORAGE_KEY = 'vardaan_settlements_v1';
 const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
   'abinashudgata910@gmail.com',
   'vardaanhealthcare4@gmail.com',
@@ -134,6 +146,20 @@ function loadStoredRequests(): ServiceRequestRecord[] {
   return SEED_SERVICE_REQUESTS;
 }
 
+function loadStoredSettlements(): PaymentSettlementRecord[] {
+  try {
+    const raw = window.localStorage.getItem(SETTLEMENTS_STORAGE_KEY);
+    if (!raw) return SEED_SETTLEMENTS;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed as PaymentSettlementRecord[];
+    }
+  } catch {
+    // Fallback to seed settlements
+  }
+  return SEED_SETTLEMENTS;
+}
+
 function toMillis(val: unknown, fallback: number): number {
   if (val instanceof Timestamp) return val.toMillis();
   if (typeof val === 'number' && Number.isFinite(val)) return val;
@@ -215,6 +241,75 @@ function buildFirestoreRequestPayload(
   return payload;
 }
 
+function buildFirestoreSettlementPayload(
+  record: PaymentSettlementRecord,
+  cloudSubmitterUid: string
+) {
+  const payload: Record<string, unknown> = {
+    settlementId: record.settlementId,
+    settlementType: record.settlementType,
+    requestId: (record.requestId || 'COD-BATCH').trim().slice(0, 64),
+    submittedByUid: cloudSubmitterUid,
+    submittedByName: record.submittedByName.trim().slice(0, 100),
+    submittedByPhone: record.submittedByPhone,
+    submittedByRole: record.submittedByRole,
+    amountInr: Number(record.amountInr),
+    utrNumber: record.utrNumber.trim().slice(0, 40),
+    upiIdPaidTo: (record.upiIdPaidTo || VARDAAN_UPI.upiId).trim().slice(0, 80),
+    notes: (record.notes || '').trim().slice(0, 400),
+    status: record.status,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  if (record.receiptPhotoName) {
+    payload.receiptPhotoName = record.receiptPhotoName.trim().slice(0, 160);
+  }
+  if (record.receiptPhotoDataUrl) {
+    payload.receiptPhotoDataUrl = record.receiptPhotoDataUrl.slice(0, 180000);
+  }
+  if (record.adminNote) {
+    payload.adminNote = record.adminNote.trim().slice(0, 300);
+  }
+  if (record.verifiedByName) {
+    payload.verifiedByName = record.verifiedByName.trim().slice(0, 100);
+  }
+  return payload;
+}
+
+function mapFirestoreSettlementDoc(
+  id: string,
+  data: Record<string, unknown>
+): PaymentSettlementRecord {
+  return {
+    settlementId: String(data.settlementId || id),
+    settlementType:
+      (data.settlementType as SettlementType) || 'partner_cod_settlement',
+    requestId: String(data.requestId || 'COD-BATCH'),
+    submittedByUid: String(data.submittedByUid || ''),
+    submittedByName: String(data.submittedByName || ''),
+    submittedByPhone: String(data.submittedByPhone || ''),
+    submittedByRole: (data.submittedByRole as UserRole) || 'customer',
+    amountInr: typeof data.amountInr === 'number' ? data.amountInr : 0,
+    utrNumber: String(data.utrNumber || ''),
+    upiIdPaidTo: String(data.upiIdPaidTo || VARDAAN_UPI.upiId),
+    notes: String(data.notes || ''),
+    receiptPhotoName: data.receiptPhotoName
+      ? String(data.receiptPhotoName)
+      : undefined,
+    receiptPhotoDataUrl: data.receiptPhotoDataUrl
+      ? String(data.receiptPhotoDataUrl)
+      : undefined,
+    status: (data.status as SettlementStatus) || 'pending_verification',
+    adminNote: data.adminNote ? String(data.adminNote) : undefined,
+    verifiedByName: data.verifiedByName
+      ? String(data.verifiedByName)
+      : undefined,
+    createdAtMs: toMillis(data.createdAt, Date.now()),
+    updatedAtMs: toMillis(data.updatedAt, Date.now()),
+  };
+}
+
 function VardaanHealthApp() {
   const [activeView, setActiveView] = useState<AppView>(() =>
     parseViewFromLocation()
@@ -227,12 +322,27 @@ function VardaanHealthApp() {
   const [requests, setRequests] = useState<ServiceRequestRecord[]>(() =>
     loadStoredRequests()
   );
+  const [settlements, setSettlements] = useState<PaymentSettlementRecord[]>(() =>
+    loadStoredSettlements()
+  );
   const [currentUserUid, setCurrentUserUid] = useState<string | null>(null);
   const [whatsappSessionToken, setWhatsappSessionToken] = useState<string | null>(
     null
   );
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [draftMapLocation, setDraftMapLocation] =
+    useState<SelectedMapLocation | null>(null);
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
+
+  // Global listener for Tier 1 & Tier 2 Google Maps Platform quota exhaustion
+  useEffect(() => {
+    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    };
+  }, []);
 
   // 1-second live SLA countdown clock
   useEffect(() => {
@@ -256,6 +366,17 @@ function VardaanHealthApp() {
       // Storage quota fallback
     }
   }, [requests]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        SETTLEMENTS_STORAGE_KEY,
+        JSON.stringify(settlements)
+      );
+    } catch {
+      // Storage quota fallback
+    }
+  }, [settlements]);
 
   // Path + legacy hash navigation listener
   useEffect(() => {
@@ -400,6 +521,26 @@ function VardaanHealthApp() {
           }
         )
       );
+      unsubscribers.push(
+        onSnapshot(
+          collection(db, 'settlements'),
+          (snap) => {
+            const cloudSettlements = snap.docs.map((d) =>
+              mapFirestoreSettlementDoc(d.id, d.data())
+            );
+            if (cloudSettlements.length > 0) {
+              setSettlements((prev) =>
+                mergeByKey(prev, cloudSettlements, (s) => s.settlementId).sort(
+                  (a, b) => b.createdAtMs - a.createdAtMs
+                )
+              );
+            }
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'settlements');
+          }
+        )
+      );
     } else {
       const ownRequestsQuery = query(
         collection(db, 'serviceRequests'),
@@ -447,6 +588,31 @@ function VardaanHealthApp() {
           }
         )
       );
+
+      const ownSettlementsQuery = query(
+        collection(db, 'settlements'),
+        where('submittedByUid', '==', firebaseUser.uid)
+      );
+      unsubscribers.push(
+        onSnapshot(
+          ownSettlementsQuery,
+          (snap) => {
+            const cloudSettlements = snap.docs.map((d) =>
+              mapFirestoreSettlementDoc(d.id, d.data())
+            );
+            if (cloudSettlements.length > 0) {
+              setSettlements((prev) =>
+                mergeByKey(prev, cloudSettlements, (s) => s.settlementId).sort(
+                  (a, b) => b.createdAtMs - a.createdAtMs
+                )
+              );
+            }
+          },
+          (error) => {
+            handleFirestoreError(error, OperationType.LIST, 'settlements');
+          }
+        )
+      );
     }
 
     return () => {
@@ -466,6 +632,14 @@ function VardaanHealthApp() {
   const handleBookService = useCallback(
     (serviceType: ServiceType) => {
       setSelectedService(serviceType);
+      navigate('book');
+    },
+    [navigate]
+  );
+
+  const handleBookFromMapLocation = useCallback(
+    (location: SelectedMapLocation) => {
+      setDraftMapLocation(location);
       navigate('book');
     },
     [navigate]
@@ -728,11 +902,117 @@ function VardaanHealthApp() {
     [requests, whatsappSessionToken]
   );
 
+  const handleCreateSettlement = useCallback(
+    async (record: PaymentSettlementRecord) => {
+      setSettlements((prev) => [record, ...prev]);
+
+      const fbUser = auth.currentUser;
+      if (isVerifiedFirebaseUser(fbUser) && fbUser) {
+        const adminCloud = isBootstrappedAdminUser(fbUser);
+        const cloudUid = adminCloud ? record.submittedByUid : fbUser.uid;
+        const safeRecord: PaymentSettlementRecord = adminCloud
+          ? record
+          : { ...record, status: 'pending_verification', adminNote: undefined, verifiedByName: undefined };
+        try {
+          await setDoc(
+            doc(db, 'settlements', record.settlementId),
+            buildFirestoreSettlementPayload(safeRecord, cloudUid)
+          );
+        } catch (error) {
+          handleFirestoreError(
+            error,
+            OperationType.CREATE,
+            `settlements/${record.settlementId}`
+          );
+        }
+      }
+    },
+    []
+  );
+
+  const handleUpdateSettlementStatus = useCallback(
+    async (
+      settlementId: string,
+      status: SettlementStatus,
+      adminNote?: string,
+      verifiedByName?: string
+    ) => {
+      const updatedAtMs = Date.now();
+      const cleanNote = (adminNote || '').trim().slice(0, 300);
+      const cleanVerifier = (verifiedByName || 'Vardaan Admin Desk')
+        .trim()
+        .slice(0, 100);
+
+      setSettlements((prev) =>
+        prev.map((s) =>
+          s.settlementId === settlementId
+            ? {
+                ...s,
+                status,
+                adminNote: cleanNote || s.adminNote,
+                verifiedByName: status === 'verified' ? cleanVerifier : s.verifiedByName,
+                verifiedAtMs: status === 'verified' ? updatedAtMs : s.verifiedAtMs,
+                updatedAtMs,
+              }
+            : s
+        )
+      );
+
+      const fbUser = auth.currentUser;
+      if (isBootstrappedAdminUser(fbUser)) {
+        try {
+          await updateDoc(doc(db, 'settlements', settlementId), {
+            status,
+            adminNote: cleanNote,
+            verifiedByName: cleanVerifier,
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Seeded local-only settlement may not exist in Firestore yet
+        }
+      }
+    },
+    []
+  );
+
+  const handleDeleteSettlement = useCallback(async (settlementId: string) => {
+    setSettlements((prev) => prev.filter((s) => s.settlementId !== settlementId));
+
+    const fbUser = auth.currentUser;
+    if (isBootstrappedAdminUser(fbUser)) {
+      try {
+        await deleteDoc(doc(db, 'settlements', settlementId));
+      } catch {
+        // Seeded local-only settlement may not exist in Firestore yet
+      }
+    }
+  }, []);
+
   const currentUser =
     currentUserUid ? users.find((u) => u.uid === currentUserUid) || null : null;
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F8FAFC] text-slate-950">
+      {mapsQuotaExceeded && (
+        <div
+          role="alert"
+          className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm"
+        >
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+
       <VardaanHeader
         activeView={activeView}
         currentUser={currentUser}
@@ -743,6 +1023,7 @@ function VardaanHealthApp() {
         {activeView === 'home' && (
           <VardaanHome
             onBookService={handleBookService}
+            onBookFromMapLocation={handleBookFromMapLocation}
             onOpenPortal={handleOpenPortal}
             onNavigate={navigate}
           />
@@ -752,8 +1033,10 @@ function VardaanHealthApp() {
           <ServiceBookingView
             key={selectedService}
             initialService={selectedService}
+            initialMapLocation={draftMapLocation}
             currentUser={currentUser}
             onCreateRequest={handleCreateRequest}
+            onCreateSettlement={handleCreateSettlement}
             onGoToPortal={() => handleOpenPortal('customer')}
           />
         )}
@@ -764,6 +1047,7 @@ function VardaanHealthApp() {
               currentUser={currentUser}
               users={users}
               requests={requests}
+              settlements={settlements}
               nowMs={nowMs}
               sessionToken={whatsappSessionToken}
               onSignOut={() => {
@@ -773,6 +1057,9 @@ function VardaanHealthApp() {
               onBookNew={() => navigate('book')}
               onUpdatePartnerStatus={handleUpdatePartnerStatus}
               onUpdateRequest={handleUpdateRequest}
+              onCreateSettlement={handleCreateSettlement}
+              onUpdateSettlementStatus={handleUpdateSettlementStatus}
+              onDeleteSettlement={handleDeleteSettlement}
             />
           ) : (
             <OtpAuthPortal
@@ -786,7 +1073,9 @@ function VardaanHealthApp() {
             />
           ))}
 
-        {activeView === 'contact' && <VardaanContact />}
+        {activeView === 'contact' && (
+          <VardaanContact onBookFromMapLocation={handleBookFromMapLocation} />
+        )}
       </main>
 
       <VardaanFooter onNavigate={navigate} />
@@ -797,7 +1086,9 @@ function VardaanHealthApp() {
 export default function App() {
   return (
     <ErrorBoundary>
-      <VardaanHealthApp />
+      <GoogleMapsProvider>
+        <VardaanHealthApp />
+      </GoogleMapsProvider>
     </ErrorBoundary>
   );
 }

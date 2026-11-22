@@ -2,20 +2,26 @@ import { useState } from 'react';
 import { Ban, Check, Eye, RotateCcw, X } from 'lucide-react';
 import {
   ApprovalStatus,
+  PaymentSettlementRecord,
   RequestStatus,
   ServiceRequestRecord,
+  SettlementStatus,
   UserRole,
   VardaanUser,
 } from '../../types/vardaan';
+import { computeSettlementStats, formatInr } from '../../utils/settlements';
 import {
   computeSlaRemaining,
   getServiceLabel,
   ROLE_LABELS,
 } from '../../utils/vardaan';
+import { AdminSettlementsTab } from './AdminSettlementsTab';
 
 interface AdminDashboardProps {
+  currentAdminName: string;
   users: VardaanUser[];
   requests: ServiceRequestRecord[];
+  settlements: PaymentSettlementRecord[];
   nowMs: number;
   onUpdatePartnerStatus: (
     uid: string,
@@ -26,16 +32,29 @@ interface AdminDashboardProps {
     requestId: string,
     patch: Partial<ServiceRequestRecord>
   ) => Promise<void>;
+  onCreateSettlement: (record: PaymentSettlementRecord) => Promise<void>;
+  onUpdateSettlementStatus: (
+    settlementId: string,
+    status: SettlementStatus,
+    adminNote?: string,
+    verifiedByName?: string
+  ) => Promise<void>;
+  onDeleteSettlement: (settlementId: string) => Promise<void>;
 }
 
-type AdminTab = 'partners' | 'dispatch';
+type AdminTab = 'partners' | 'dispatch' | 'settlements';
 
 export function AdminDashboard({
+  currentAdminName,
   users,
   requests,
+  settlements,
   nowMs,
   onUpdatePartnerStatus,
   onAssignRequest,
+  onCreateSettlement,
+  onUpdateSettlementStatus,
+  onDeleteSettlement,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('partners');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
@@ -54,6 +73,7 @@ export function AdminDashboard({
   const activeRequestsCount = requests.filter(
     (r) => r.status !== 'completed' && r.status !== 'cancelled'
   ).length;
+  const settlementStats = computeSettlementStats(settlements);
 
   const filteredPartners = partnerUsers.filter((u) => {
     const matchRole = roleFilter === 'all' || u.role === roleFilter;
@@ -83,7 +103,7 @@ export function AdminDashboard({
   return (
     <div className="space-y-8">
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+      <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <p className="text-xs font-medium text-slate-500">Pending Approvals</p>
           <p className="mt-1 font-mono text-2xl font-bold text-amber-700 tabular-nums">
@@ -108,6 +128,19 @@ export function AdminDashboard({
             {activeRequestsCount}
           </p>
         </div>
+        <button
+          type="button"
+          onClick={() => setActiveTab('settlements')}
+          className="col-span-2 rounded-xl border border-slate-200 bg-white p-5 text-left transition-colors hover:border-[#0F766E] md:col-span-1 cursor-pointer"
+        >
+          <p className="text-xs font-medium text-slate-500">Pending COD / UPI</p>
+          <p className="mt-1 font-mono text-2xl font-bold text-amber-700 tabular-nums">
+            {settlementStats.pendingCount}
+          </p>
+          <p className="mt-0.5 font-mono text-[11px] font-semibold text-emerald-700 tabular-nums">
+            Verified: {formatInr(settlementStats.verifiedAmountInr)}
+          </p>
+        </button>
       </div>
 
       {/* Admin Workspace Tabs */}
@@ -141,6 +174,19 @@ export function AdminDashboard({
           }`}
         >
           1-Hour SLA Dispatch Board ({requests.length})
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'settlements'}
+          onClick={() => setActiveTab('settlements')}
+          className={`min-h-[44px] flex-1 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer ${
+            activeTab === 'settlements'
+              ? 'bg-[#0F766E] text-white'
+              : 'text-slate-600 hover:bg-white/80 hover:text-slate-950'
+          }`}
+        >
+          Payments &amp; COD Settlements ({settlements.length})
         </button>
       </div>
 
@@ -515,6 +561,19 @@ export function AdminDashboard({
             );
           })}
         </div>
+      )}
+
+      {/* TAB 3: Payments & Partner COD Settlements Control Center */}
+      {activeTab === 'settlements' && (
+        <AdminSettlementsTab
+          currentAdminName={currentAdminName}
+          users={users}
+          requests={requests}
+          settlements={settlements}
+          onCreateSettlement={onCreateSettlement}
+          onUpdateSettlementStatus={onUpdateSettlementStatus}
+          onDeleteSettlement={onDeleteSettlement}
+        />
       )}
 
       {/* Credential Document Modal */}

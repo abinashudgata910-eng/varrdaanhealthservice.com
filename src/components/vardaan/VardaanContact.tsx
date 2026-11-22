@@ -1,8 +1,14 @@
 import { FormEvent, useState } from 'react';
-import { CheckCircle2, ExternalLink } from 'lucide-react';
+import { CheckCircle2, ExternalLink, MapPin } from 'lucide-react';
+import { SelectedMapLocation } from '../../utils/mapsHelpers';
 import { buildVardaanWhatsAppUrl, VARDAAN_BRAND } from '../../utils/vardaan';
+import { VardaanLocationMapPicker } from './VardaanLocationMapPicker';
 
-export function VardaanContact() {
+interface VardaanContactProps {
+  onBookFromMapLocation?: (location: SelectedMapLocation) => void;
+}
+
+export function VardaanContact({ onBookFromMapLocation }: VardaanContactProps) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [message, setMessage] = useState('');
@@ -166,6 +172,32 @@ export function VardaanContact() {
               </button>
             </form>
           )}
+        </div>
+      </div>
+
+      {/* Interactive Google Maps Coverage & Doorstep Pin Finder */}
+      <div className="mt-12 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
+        <div className="max-w-2xl">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F766E]">
+            <MapPin className="h-4 w-4" aria-hidden="true" />
+            <span>Interactive Google Maps Location Finder</span>
+          </div>
+          <h2 className="mt-1 text-2xl font-bold tracking-tight text-slate-950">
+            Find &amp; Share Your Doorstep Pin
+          </h2>
+          <p className="mt-1.5 text-sm text-slate-600">
+            Search your neighborhood, use your GPS location, or tap anywhere on the map to
+            pinpoint your home address for 1-hour medicine delivery or nursing care.
+          </p>
+        </div>
+
+        <div className="mt-6">
+          <VardaanLocationMapPicker
+            actionLabel={
+              onBookFromMapLocation ? 'Book 1-Hour Care at This Pin' : undefined
+            }
+            onActionClick={onBookFromMapLocation}
+          />
         </div>
       </div>
     </section>
