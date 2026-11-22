@@ -19,31 +19,31 @@ const PORTAL_CARDS: {
   {
     role: 'customer',
     title: 'Customer Login',
-    requirements: 'Mobile OTP verification',
+    requirements: 'Strong Password authentication',
     capabilities: 'Book medicine delivery, home treatment, Home ICU, or lab tests with a live 60-minute SLA tracker.',
   },
   {
     role: 'doctor',
     title: 'Doctor Portal',
-    requirements: 'Mobile OTP · Medical Reg. No. · Certificate Photo · Admin Approval',
+    requirements: 'Strong Password · Medical Reg. No. · Certificate Photo · Admin Approval',
     capabilities: 'Approve clinical home protocols, oversee Home ICU patients, and manage assigned home visits.',
   },
   {
     role: 'health_partner',
     title: 'Health Partner Portal',
-    requirements: 'Mobile OTP · Nursing/Lab Reg. No. · Certificate Photo · Admin Approval',
+    requirements: 'Strong Password · Nursing/Lab Reg. No. · Certificate Photo · Admin Approval',
     capabilities: 'Attend home treatment visits, Home ICU shifts, and sterile diagnostic sample collection within 1 hour.',
   },
   {
     role: 'delivery_partner',
     title: 'Delivery Partner Portal',
-    requirements: 'Mobile OTP · Driving License No. · License Photo · Admin Approval',
+    requirements: 'Strong Password · Driving License No. · License Photo · Admin Approval',
     capabilities: 'Complete rapid 60-minute medicine home deliveries and cold-chain lab sample handoffs.',
   },
   {
     role: 'admin',
     title: 'Admin Command',
-    requirements: 'Verified Admin OTP / Google Auth',
+    requirements: 'Protected Admin Strong Password',
     capabilities: 'Verify certificates & licenses, approve new registrations, assign 1-hour requests, and terminate access anytime.',
   },
 ];
@@ -85,7 +85,7 @@ export function VardaanHome({
                   onClick={() => onOpenPortal()}
                   className="inline-flex min-h-[46px] w-full items-center justify-center rounded-lg border border-slate-300 bg-white px-5 py-3 text-sm font-semibold text-slate-800 whitespace-nowrap transition-colors hover:border-slate-900 sm:w-auto cursor-pointer"
                 >
-                  OTP Login / Signup
+                  Sign In / Register
                 </button>
               </div>
             </div>
@@ -205,7 +205,7 @@ export function VardaanHome({
           <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
             <div className="max-w-2xl">
               <p className="text-xs font-semibold text-[#0F766E]">
-                Mobile OTP Authentication &amp; Strict Admin Governance
+                Strong Password Authentication &amp; Strict Admin Governance
               </p>
               <h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-950">
                 Dedicated Portals for Patients, Clinicians, Riders &amp; Admin

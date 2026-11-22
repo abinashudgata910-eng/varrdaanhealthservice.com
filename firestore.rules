@@ -25,13 +25,20 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        ('phone_number' in request.auth.token &&
+          request.auth.token.phone_number is string &&
+          request.auth.token.phone_number.size() >= 10)
+      );
     }
 
     function isBootstrappedAdmin() {
       return isVerifiedUser() && (
         request.auth.token.email == 'abinashudgata910@gmail.com' ||
-        request.auth.token.email == 'vardaanhealthcare4@gmail.com'
+        request.auth.token.email == 'vardaanhealthcare4@gmail.com' ||
+        ('phone_number' in request.auth.token &&
+          request.auth.token.phone_number == '+919861312048')
       );
     }
 

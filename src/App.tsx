@@ -34,7 +34,10 @@ import {
   ServiceType,
   UserRole,
   VardaanUser,
+  WhatsAppLoginVerification,
 } from './types/vardaan';
+import { getServiceLabel, ROLE_LABELS } from './utils/vardaan';
+import { sendWhatsAppNotificationApi } from './utils/whatsappClient';
 
 const USERS_STORAGE_KEY = 'vardaan_users_v1';
 const REQUESTS_STORAGE_KEY = 'vardaan_requests_v1';
@@ -42,19 +45,63 @@ const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
   'abinashudgata910@gmail.com',
   'vardaanhealthcare4@gmail.com',
 ]);
+const BOOTSTRAPPED_ADMIN_PHONES = new Set(['+919861312048']);
+
+function isVerifiedFirebaseUser(user: User | null): boolean {
+  return Boolean(user && (user.emailVerified || user.phoneNumber));
+}
 
 function isBootstrappedAdminUser(user: User | null): boolean {
-  return Boolean(
-    user?.emailVerified &&
+  if (!user) return false;
+  const emailMatch = Boolean(
+    user.emailVerified &&
       user.email &&
       BOOTSTRAPPED_ADMIN_EMAILS.has(user.email.toLowerCase())
   );
+  const phoneMatch = Boolean(
+    user.phoneNumber && BOOTSTRAPPED_ADMIN_PHONES.has(user.phoneNumber)
+  );
+  return emailMatch || phoneMatch;
 }
 
-function parseViewFromHash(): AppView {
-  const clean = window.location.hash.replace(/^#/, '').trim();
-  if (clean === 'book' || clean === 'portal' || clean === 'contact') {
-    return clean;
+const VIEW_SEO: Record<
+  AppView,
+  { path: string; title: string; description: string }
+> = {
+  home: {
+    path: '/',
+    title: 'Vardaan Health – 1-Hour Home Healthcare & Medicine Delivery',
+    description:
+      'Vardaan Health delivers medicines, home treatment, Home ICU setup, and lab sample collection within 1 hour. Call or WhatsApp +91 98613 12048.',
+  },
+  book: {
+    path: '/book',
+    title: 'Book 1-Hour Home Care – Vardaan Health',
+    description:
+      'Book 1-hour medicine home delivery, home treatment, Home ICU setup, or doorstep lab sample collection with Vardaan Health.',
+  },
+  portal: {
+    path: '/portal',
+    title: 'Role Portal & Sign In – Vardaan Health',
+    description:
+      'Secure Strong Password portal for Vardaan Health customers, verified doctors, health partners, delivery partners, and admin.',
+  },
+  contact: {
+    path: '/contact',
+    title: '24×7 Helpline & Contact – Vardaan Health',
+    description:
+      'Contact Vardaan Health at +91 98613 12048 or vardaanhealthcare4@gmail.com for 24×7 1-hour home healthcare and emergency dispatch.',
+  },
+};
+
+function parseViewFromLocation(): AppView {
+  const pathClean = window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  if (pathClean === 'book' || pathClean === 'portal' || pathClean === 'contact') {
+    return pathClean;
+  }
+  const hashClean = window.location.hash.replace(/^#/, '').trim().toLowerCase();
+  if (hashClean === 'book' || hashClean === 'portal' || hashClean === 'contact') {
+    return hashClean;
   }
   return 'home';
 }
@@ -169,7 +216,9 @@ function buildFirestoreRequestPayload(
 }
 
 function VardaanHealthApp() {
-  const [activeView, setActiveView] = useState<AppView>(() => parseViewFromHash());
+  const [activeView, setActiveView] = useState<AppView>(() =>
+    parseViewFromLocation()
+  );
   const [selectedService, setSelectedService] =
     useState<ServiceType>('medicine_delivery');
   const [preferredRole, setPreferredRole] = useState<UserRole>('customer');
@@ -179,6 +228,9 @@ function VardaanHealthApp() {
     loadStoredRequests()
   );
   const [currentUserUid, setCurrentUserUid] = useState<string | null>(null);
+  const [whatsappSessionToken, setWhatsappSessionToken] = useState<string | null>(
+    null
+  );
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -205,12 +257,42 @@ function VardaanHealthApp() {
     }
   }, [requests]);
 
-  // Hash navigation listener
+  // Path + legacy hash navigation listener
   useEffect(() => {
-    const onHashChange = () => setActiveView(parseViewFromHash());
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    const onLocationChange = () => setActiveView(parseViewFromLocation());
+    window.addEventListener('popstate', onLocationChange);
+    window.addEventListener('hashchange', onLocationChange);
+    return () => {
+      window.removeEventListener('popstate', onLocationChange);
+      window.removeEventListener('hashchange', onLocationChange);
+    };
   }, []);
+
+  // Sync per-page SEO title, meta description, canonical URL, and og:url for Google indexing
+  useEffect(() => {
+    const seo = VIEW_SEO[activeView];
+    document.title = seo.title;
+
+    const canonicalUrl = `${window.location.origin}${seo.path}`;
+    const canonicalEl = document.querySelector<HTMLLinkElement>(
+      'link[rel="canonical"]'
+    );
+    if (canonicalEl) {
+      canonicalEl.href = canonicalUrl;
+    }
+
+    const updateMeta = (selector: string, content: string) => {
+      const el = document.querySelector<HTMLMetaElement>(selector);
+      if (el) el.content = content;
+    };
+
+    updateMeta('meta[name="description"]', seo.description);
+    updateMeta('meta[property="og:title"]', seo.title);
+    updateMeta('meta[property="og:description"]', seo.description);
+    updateMeta('meta[property="og:url"]', canonicalUrl);
+    updateMeta('meta[name="twitter:title"]', seo.title);
+    updateMeta('meta[name="twitter:description"]', seo.description);
+  }, [activeView]);
 
   // Firebase Auth state observer
   useEffect(() => {
@@ -220,9 +302,9 @@ function VardaanHealthApp() {
     return () => unsubscribe();
   }, []);
 
-  // Cloud Firestore real-time subscriptions (only when Firebase Auth user is verified)
+  // Cloud Firestore real-time subscriptions when Google Cloud Sync is connected
   useEffect(() => {
-    if (!firebaseUser || !firebaseUser.emailVerified) {
+    if (!isVerifiedFirebaseUser(firebaseUser) || !firebaseUser) {
       return;
     }
 
@@ -374,9 +456,9 @@ function VardaanHealthApp() {
 
   const navigate = useCallback((view: AppView) => {
     setActiveView(view);
-    const targetHash = `#${view}`;
-    if (window.location.hash !== targetHash) {
-      window.history.pushState(null, '', targetHash);
+    const targetPath = VIEW_SEO[view].path;
+    if (window.location.pathname !== targetPath || window.location.hash) {
+      window.history.pushState(null, '', targetPath);
     }
     window.scrollTo(0, 0);
   }, []);
@@ -403,6 +485,45 @@ function VardaanHealthApp() {
     await signInWithPopup(auth, googleProvider);
   }, []);
 
+  const handleLoginSuccess = useCallback(
+    (user: VardaanUser, verification: WhatsAppLoginVerification) => {
+      const verifiedUser: VardaanUser = {
+        ...user,
+        phone: verification.verifiedPhone || user.phone,
+        phoneVerified: true,
+        updatedAtMs: verification.verifiedAtMs,
+      };
+
+      setUsers((prev) => {
+        const exists = prev.some((u) => u.uid === verifiedUser.uid);
+        return exists
+          ? prev.map((u) => (u.uid === verifiedUser.uid ? verifiedUser : u))
+          : [verifiedUser, ...prev];
+      });
+
+      setCurrentUserUid(verifiedUser.uid);
+      setWhatsappSessionToken(verification.sessionToken);
+
+      const fbUser = auth.currentUser;
+      if (isVerifiedFirebaseUser(fbUser) && fbUser) {
+        const adminCloud = isBootstrappedAdminUser(fbUser);
+        const targetUid = adminCloud ? verifiedUser.uid : fbUser.uid;
+        if (adminCloud || verifiedUser.role !== 'admin') {
+          void setDoc(
+            doc(db, 'users', targetUid),
+            buildFirestoreUserPayload(verifiedUser, targetUid),
+            { merge: true }
+          ).catch(() => {
+            // Firestore sync is non-blocking for verified WhatsApp login
+          });
+        }
+      }
+
+      window.scrollTo(0, 0);
+    },
+    []
+  );
+
   const handleRegisterUser = useCallback(
     async (newUser: VardaanUser) => {
       setUsers((prev) => {
@@ -411,7 +532,7 @@ function VardaanHealthApp() {
       });
 
       const fbUser = auth.currentUser;
-      if (fbUser?.emailVerified) {
+      if (isVerifiedFirebaseUser(fbUser) && fbUser) {
         const adminCloud = isBootstrappedAdminUser(fbUser);
         const targetUid = adminCloud ? newUser.uid : fbUser.uid;
         if (adminCloud || newUser.role !== 'admin') {
@@ -425,8 +546,26 @@ function VardaanHealthApp() {
           }
         }
       }
+
+      if (
+        newUser.role === 'doctor' ||
+        newUser.role === 'health_partner' ||
+        newUser.role === 'delivery_partner'
+      ) {
+        void sendWhatsAppNotificationApi(
+          {
+            eventType: 'partner_registered',
+            toPhone: newUser.phone,
+            partnerName: newUser.fullName,
+            roleLabel: ROLE_LABELS[newUser.role],
+            credentialId:
+              newUser.drivingLicenseNumber || newUser.registrationNumber || 'Submitted',
+          },
+          whatsappSessionToken
+        );
+      }
     },
-    []
+    [whatsappSessionToken]
   );
 
   const handleUpdatePartnerStatus = useCallback(
@@ -472,33 +611,67 @@ function VardaanHealthApp() {
           handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
         }
       }
-    },
-    [users]
-  );
-
-  const handleCreateRequest = useCallback(async (record: ServiceRequestRecord) => {
-    setRequests((prev) => [record, ...prev]);
-
-    const fbUser = auth.currentUser;
-    if (fbUser?.emailVerified) {
-      try {
-        await setDoc(
-          doc(db, 'serviceRequests', record.requestId),
-          buildFirestoreRequestPayload(record, fbUser.uid)
-        );
-      } catch (error) {
-        handleFirestoreError(
-          error,
-          OperationType.CREATE,
-          `serviceRequests/${record.requestId}`
+      if (
+        target &&
+        (status === 'approved' || status === 'rejected' || status === 'terminated')
+      ) {
+        void sendWhatsAppNotificationApi(
+          {
+            eventType: 'partner_status_changed',
+            toPhone: target.phone,
+            partnerName: target.fullName,
+            roleLabel: ROLE_LABELS[target.role],
+            approvalStatus: status,
+            reason: (reason || '').trim().slice(0, 200),
+          },
+          whatsappSessionToken
         );
       }
-    }
-  }, []);
+    },
+    [users, whatsappSessionToken]
+  );
+
+  const handleCreateRequest = useCallback(
+    async (record: ServiceRequestRecord) => {
+      setRequests((prev) => [record, ...prev]);
+
+      const fbUser = auth.currentUser;
+      if (isVerifiedFirebaseUser(fbUser) && fbUser) {
+        try {
+          await setDoc(
+            doc(db, 'serviceRequests', record.requestId),
+            buildFirestoreRequestPayload(record, fbUser.uid)
+          );
+        } catch (error) {
+          handleFirestoreError(
+            error,
+            OperationType.CREATE,
+            `serviceRequests/${record.requestId}`
+          );
+        }
+      }
+
+      void sendWhatsAppNotificationApi(
+        {
+          eventType: 'booking_created',
+          toPhone: record.customerPhone,
+          requestId: record.requestId,
+          customerName: record.customerName,
+          serviceLabel: getServiceLabel(record.serviceType),
+          address: record.address,
+          pincode: record.pincode,
+        },
+        whatsappSessionToken
+      );
+    },
+    [whatsappSessionToken]
+  );
 
   const handleUpdateRequest = useCallback(
     async (requestId: string, patch: Partial<ServiceRequestRecord>) => {
       const updatedAtMs = Date.now();
+      const existing = requests.find((r) => r.requestId === requestId);
+
       setRequests((prev) =>
         prev.map((r) =>
           r.requestId === requestId ? { ...r, ...patch, updatedAtMs } : r
@@ -536,8 +709,23 @@ function VardaanHealthApp() {
           // Seeded local-only records may not exist in Firestore yet
         }
       }
+
+      if (existing && patch.status) {
+        void sendWhatsAppNotificationApi(
+          {
+            eventType: 'request_status_changed',
+            toPhone: existing.customerPhone,
+            requestId: existing.requestId,
+            serviceLabel: getServiceLabel(existing.serviceType),
+            status: patch.status,
+            partnerName: patch.assignedPartnerName ?? existing.assignedPartnerName,
+            doctorName: patch.assignedDoctorName ?? existing.assignedDoctorName,
+          },
+          whatsappSessionToken
+        );
+      }
     },
-    []
+    [requests, whatsappSessionToken]
   );
 
   const currentUser =
@@ -577,7 +765,11 @@ function VardaanHealthApp() {
               users={users}
               requests={requests}
               nowMs={nowMs}
-              onSignOut={() => setCurrentUserUid(null)}
+              sessionToken={whatsappSessionToken}
+              onSignOut={() => {
+                setCurrentUserUid(null);
+                setWhatsappSessionToken(null);
+              }}
               onBookNew={() => navigate('book')}
               onUpdatePartnerStatus={handleUpdatePartnerStatus}
               onUpdateRequest={handleUpdateRequest}
@@ -589,10 +781,7 @@ function VardaanHealthApp() {
               users={users}
               firebaseEmail={firebaseUser?.email || null}
               onGoogleSync={handleGoogleSync}
-              onLoginSuccess={(user) => {
-                setCurrentUserUid(user.uid);
-                window.scrollTo(0, 0);
-              }}
+              onLoginSuccess={handleLoginSuccess}
               onRegisterUser={handleRegisterUser}
             />
           ))}

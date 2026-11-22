@@ -1,6 +1,11 @@
+import { FormEvent, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   Clock,
+  Eye,
+  EyeOff,
+  KeyRound,
   LogOut,
   Plus,
   ShieldAlert,
@@ -12,6 +17,8 @@ import {
   ServiceRequestRecord,
   VardaanUser,
 } from '../../types/vardaan';
+import { changePasswordApi } from '../../utils/authClient';
+import { evaluatePasswordStrength } from '../../utils/passwordStrength';
 import {
   canPartnerAccessJobs,
   computeSlaRemaining,
@@ -20,12 +27,14 @@ import {
   VARDAAN_BRAND,
 } from '../../utils/vardaan';
 import { AdminDashboard } from './AdminDashboard';
+import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 
 interface RoleWorkspaceProps {
   currentUser: VardaanUser;
   users: VardaanUser[];
   requests: ServiceRequestRecord[];
   nowMs: number;
+  sessionToken: string | null;
   onSignOut: () => void;
   onBookNew: () => void;
   onUpdatePartnerStatus: (
@@ -44,11 +53,20 @@ export function RoleWorkspace({
   users,
   requests,
   nowMs,
+  sessionToken,
   onSignOut,
   onBookNew,
   onUpdatePartnerStatus,
   onUpdateRequest,
 }: RoleWorkspaceProps) {
+  const [showChangePwd, setShowChangePwd] = useState(false);
+  const [currentPwd, setCurrentPwd] = useState('');
+  const [newPwd, setNewPwd] = useState('');
+  const [confirmNewPwd, setConfirmNewPwd] = useState('');
+  const [revealNewPwd, setRevealNewPwd] = useState(false);
+  const [pwdBusy, setPwdBusy] = useState(false);
+  const [pwdError, setPwdError] = useState('');
+  const [pwdSuccess, setPwdSuccess] = useState('');
   // Always read the latest user status from state so Admin approval or termination takes effect instantaneously!
   const liveUser =
     users.find((u) => u.uid === currentUser.uid) || currentUser;
@@ -102,7 +120,7 @@ export function RoleWorkspace({
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
             <span className="text-[#0F766E]">{ROLE_LABELS[liveUser.role]} Workspace</span>
             <span aria-hidden="true">&middot;</span>
-            <span className="font-mono text-slate-600">+91 {liveUser.phone} (OTP Verified)</span>
+            <span className="font-mono text-slate-600">+91 {liveUser.phone} (Secured)</span>
             {liveUser.registrationNumber && (
               <>
                 <span aria-hidden="true">&middot;</span>
@@ -136,6 +154,21 @@ export function RoleWorkspace({
               <span>New 1-Hr Request</span>
             </button>
           )}
+          {sessionToken && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowChangePwd((prev) => !prev);
+                setPwdError('');
+                setPwdSuccess('');
+              }}
+              aria-expanded={showChangePwd}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:border-[#0F766E] cursor-pointer"
+            >
+              <KeyRound className="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
+              <span>Change Password</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onSignOut}
@@ -146,6 +179,149 @@ export function RoleWorkspace({
           </button>
         </div>
       </div>
+
+      {/* Inline Change Strong Password Panel */}
+      {showChangePwd && sessionToken && (
+        <form
+          onSubmit={async (e: FormEvent) => {
+            e.preventDefault();
+            setPwdError('');
+            setPwdSuccess('');
+            const strength = evaluatePasswordStrength(newPwd, liveUser.phone);
+            if (!strength.isValid) {
+              setPwdError(strength.errors[0] || 'New password is not strong enough.');
+              return;
+            }
+            if (newPwd !== confirmNewPwd) {
+              setPwdError('Confirm password does not match.');
+              return;
+            }
+            setPwdBusy(true);
+            try {
+              const res = await changePasswordApi(currentPwd, newPwd, sessionToken);
+              if (!res.ok) {
+                setPwdError(res.error || 'Unable to update password.');
+                return;
+              }
+              setCurrentPwd('');
+              setNewPwd('');
+              setConfirmNewPwd('');
+              setPwdSuccess('Your strong password has been updated.');
+            } catch {
+              setPwdError('Could not reach the server. Please try again.');
+            } finally {
+              setPwdBusy(false);
+            }
+          }}
+          noValidate
+          className="mt-6 rounded-2xl border border-slate-200 bg-white p-5 sm:p-6"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-slate-950">
+              Update Account Strong Password
+            </h2>
+            <button
+              type="button"
+              onClick={() => setShowChangePwd(false)}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              Close
+            </button>
+          </div>
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-3">
+            <div>
+              <label
+                htmlFor="ws-current-pwd"
+                className="block text-xs font-semibold text-slate-800"
+              >
+                Current Password *
+              </label>
+              <input
+                id="ws-current-pwd"
+                type="password"
+                autoComplete="current-password"
+                value={currentPwd}
+                onChange={(e) => setCurrentPwd(e.target.value)}
+                className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3.5 text-sm text-slate-950 focus:border-[#0F766E] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="ws-new-pwd"
+                className="block text-xs font-semibold text-slate-800"
+              >
+                New Strong Password *
+              </label>
+              <div className="relative mt-1.5">
+                <input
+                  id="ws-new-pwd"
+                  type={revealNewPwd ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="min-h-[44px] w-full rounded-lg border border-slate-200 bg-white pl-3.5 pr-10 text-sm text-slate-950 focus:border-[#0F766E] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => setRevealNewPwd((p) => !p)}
+                  aria-label={revealNewPwd ? 'Hide new password' : 'Show new password'}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  {revealNewPwd ? (
+                    <EyeOff className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Eye className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="ws-confirm-new-pwd"
+                className="block text-xs font-semibold text-slate-800"
+              >
+                Confirm New Password *
+              </label>
+              <input
+                id="ws-confirm-new-pwd"
+                type="password"
+                autoComplete="new-password"
+                value={confirmNewPwd}
+                onChange={(e) => setConfirmNewPwd(e.target.value)}
+                className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3.5 text-sm text-slate-950 focus:border-[#0F766E] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <PasswordStrengthMeter password={newPwd} phone={liveUser.phone} />
+
+          {pwdError && (
+            <p role="alert" className="mt-3 text-xs font-medium text-red-700">
+              {pwdError}
+            </p>
+          )}
+          {pwdSuccess && (
+            <p className="mt-3 flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+              <Check className="h-4 w-4" aria-hidden="true" />
+              <span>{pwdSuccess}</span>
+            </p>
+          )}
+
+          <div className="mt-4">
+            <button
+              type="submit"
+              disabled={pwdBusy}
+              className="inline-flex min-h-[42px] items-center gap-2 rounded-lg bg-[#0F766E] px-5 py-2 text-xs font-semibold text-white hover:bg-[#115E59] disabled:opacity-60 cursor-pointer"
+            >
+              <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+              <span>{pwdBusy ? 'Updating...' : 'Save Strong Password'}</span>
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Termination Lockout Screen */}
       {isTerminated && (

@@ -1,6 +1,6 @@
 {
   "name": "Vardaan health",
-  "description": "A mobile-first Indian craft e-commerce storefront with localStorage cart, UPI and WhatsApp checkout, interactive discovery brief builder, and plain HTML/CSS/JS static site exporter.",
+  "description": "Vardaan Health (vardaanhealthservice.com) delivers medicines, home treatment, Home ICU setup, and lab sample collection within 1 hour with verified doctors, health partners, and delivery partners.",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

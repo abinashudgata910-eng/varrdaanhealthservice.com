@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { Menu, ShieldCheck, X } from 'lucide-react';
 import { AppView, VardaanUser } from '../../types/vardaan';
-import { ROLE_LABELS, VARDAAN_BRAND } from '../../utils/vardaan';
+import { ROLE_LABELS } from '../../utils/vardaan';
+import { VardaanLogo } from './VardaanLogo';
 
 interface VardaanHeaderProps {
   activeView: AppView;
@@ -31,16 +32,17 @@ export function VardaanHeader({
   return (
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-sm">
       <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
-        {/* Zone 1: Single-line Brand Wordmark */}
+        {/* Zone 1: Single-line Brand Logo Lockup */}
         <a
-          href="#home"
+          href="/"
           onClick={(e) => {
             e.preventDefault();
             handleNav('home');
           }}
-          className="text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0F766E]"
+          aria-label="Vardaan Health Home"
+          className="inline-flex items-center rounded-md whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0F766E]"
         >
-          {VARDAAN_BRAND.name}
+          <VardaanLogo variant="header" />
         </a>
 
         {/* Zone 2: 4 Concise Single-Line Navigation Links */}
@@ -53,7 +55,7 @@ export function VardaanHeader({
             return (
               <a
                 key={item.id}
-                href={`#${item.id}`}
+                href={item.id === 'home' ? '/' : `/${item.id}`}
                 onClick={(e) => {
                   e.preventDefault();
                   handleNav(item.id);
@@ -82,7 +84,7 @@ export function VardaanHeader({
             <span>
               {currentUser
                 ? `${ROLE_LABELS[currentUser.role]} Portal`
-                : 'OTP Login'}
+                : 'Sign In'}
             </span>
           </button>
 
@@ -111,7 +113,7 @@ export function VardaanHeader({
             {NAV_LINKS.map((item) => (
               <a
                 key={item.id}
-                href={`#${item.id}`}
+                href={item.id === 'home' ? '/' : `/${item.id}`}
                 onClick={(e) => {
                   e.preventDefault();
                   handleNav(item.id);

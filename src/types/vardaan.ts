@@ -23,6 +23,15 @@ export type RequestStatus =
 
 export type AppView = 'home' | 'portal' | 'book' | 'contact';
 
+export type AuthMethod = 'password';
+
+export interface WhatsAppLoginVerification {
+  sessionToken: string;
+  verifiedPhone: string;
+  authMethod: AuthMethod;
+  verifiedAtMs: number;
+}
+
 export interface VardaanUser {
   uid: string;
   role: UserRole;

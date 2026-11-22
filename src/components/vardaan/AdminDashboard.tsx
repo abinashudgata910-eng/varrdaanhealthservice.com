@@ -235,7 +235,7 @@ export function AdminDashboard({
                         {partner.fullName}
                       </h3>
                       <p className="text-xs text-slate-600">
-                        Mobile: +91 {partner.phone} (OTP Verified)
+                        Mobile: +91 {partner.phone}
                         {partner.specialization ? ` · ${partner.specialization}` : ''}
                       </p>
                       {partner.terminationReason &&

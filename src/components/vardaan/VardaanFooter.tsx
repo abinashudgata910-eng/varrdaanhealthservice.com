@@ -1,6 +1,7 @@
 import { MessageCircle } from 'lucide-react';
 import { AppView } from '../../types/vardaan';
 import { buildVardaanWhatsAppUrl, VARDAAN_BRAND } from '../../utils/vardaan';
+import { VardaanLogo } from './VardaanLogo';
 
 interface VardaanFooterProps {
   onNavigate: (view: AppView) => void;
@@ -17,7 +18,17 @@ export function VardaanFooter({ onNavigate }: VardaanFooterProps) {
         <div className="mx-auto max-w-[1200px] px-4 py-12 sm:px-6 lg:px-8">
           <div className="grid gap-8 md:grid-cols-3">
             <div>
-              <p className="text-lg font-bold text-slate-950">{VARDAAN_BRAND.name}</p>
+              <a
+                href="/"
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate('home');
+                }}
+                aria-label="Vardaan Health Home"
+                className="inline-flex items-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0F766E]"
+              >
+                <VardaanLogo variant="full" />
+              </a>
               <p className="mt-2 max-w-sm text-sm text-slate-600">
                 Medicine home delivery, home treatment, Home ICU, and lab sample
                 collection fulfilled within 1 hour of request generation.
@@ -34,13 +45,13 @@ export function VardaanFooter({ onNavigate }: VardaanFooterProps) {
                   [
                     ['home', '1-Hour Services'],
                     ['book', 'Book Urgent Care'],
-                    ['portal', 'OTP Login & Partner Portals'],
+                    ['portal', 'Sign In & Partner Portals'],
                     ['contact', '24×7 Helpline & Contact'],
                   ] as [AppView, string][]
                 ).map(([view, label]) => (
                   <li key={view}>
                     <a
-                      href={`#${view}`}
+                      href={view === 'home' ? '/' : `/${view}`}
                       onClick={(e) => {
                         e.preventDefault();
                         onNavigate(view);
@@ -66,7 +77,7 @@ export function VardaanFooter({ onNavigate }: VardaanFooterProps) {
             </div>
           </div>
 
-          <div className="mt-10 flex flex-col justify-between gap-2 border-t border-slate-200 pt-5 text-xs text-slate-500 sm:flex-row">
+          <div className="mt-10 flex flex-col justify-between gap-2 border-t border-slate-200 pt-5 pb-14 text-xs text-slate-500 sm:flex-row sm:pb-0 sm:pr-40">
             <p>&copy; {new Date().getFullYear()} {VARDAAN_BRAND.name}. All rights reserved.</p>
             <p>Admin-Verified Doctors, Health Partners &amp; Delivery Partners</p>
           </div>
