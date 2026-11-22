@@ -1,0 +1,293 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Hardened Primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'abinashudgata910@gmail.com' ||
+        request.auth.token.email == 'vardaanhealthcare4@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isApprovedPartner(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid)) &&
+        get(/databases/$(database)/documents/users/$(uid)).data.approvalStatus == 'approved' &&
+        get(/databases/$(database)/documents/users/$(uid)).data.role in ['health_partner', 'delivery_partner', 'doctor'];
+    }
+
+    // Validation Blueprint: UserProfile
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid',
+          'role',
+          'fullName',
+          'phone',
+          'phoneVerified',
+          'email',
+          'approvalStatus',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid',
+          'role',
+          'fullName',
+          'phone',
+          'phoneVerified',
+          'email',
+          'approvalStatus',
+          'registrationNumber',
+          'drivingLicenseNumber',
+          'specialization',
+          'documentPhotoName',
+          'documentPhotoDataUrl',
+          'terminationReason',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        data.role in ['customer', 'health_partner', 'delivery_partner', 'doctor', 'admin'] &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        data.phone is string && data.phone.size() == 10 && data.phone.matches('^[6-9][0-9]{9}$') &&
+        data.phoneVerified is bool &&
+        data.email is string && data.email.size() <= 150 &&
+        data.approvalStatus in ['approved', 'pending', 'rejected', 'terminated'] &&
+        (!('registrationNumber' in data) || (data.registrationNumber is string && data.registrationNumber.size() <= 80)) &&
+        (!('drivingLicenseNumber' in data) || (data.drivingLicenseNumber is string && data.drivingLicenseNumber.size() <= 80)) &&
+        (!('specialization' in data) || (data.specialization is string && data.specialization.size() <= 100)) &&
+        (!('documentPhotoName' in data) || (data.documentPhotoName is string && data.documentPhotoName.size() <= 160)) &&
+        (!('documentPhotoDataUrl' in data) || (data.documentPhotoDataUrl is string && data.documentPhotoDataUrl.size() <= 180000)) &&
+        (!('terminationReason' in data) || (data.terminationReason is string && data.terminationReason.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function hasRequiredRoleCredentials(data) {
+      return (data.role == 'customer' || data.role == 'admin') ||
+        (
+          (data.role == 'doctor' || data.role == 'health_partner') &&
+          'registrationNumber' in data && data.registrationNumber.size() >= 3 &&
+          'documentPhotoName' in data && data.documentPhotoName.size() >= 1
+        ) ||
+        (
+          data.role == 'delivery_partner' &&
+          'drivingLicenseNumber' in data && data.drivingLicenseNumber.size() >= 5 &&
+          'documentPhotoName' in data && data.documentPhotoName.size() >= 1
+        );
+    }
+
+    // Validation Blueprint: ServiceRequest
+    function isValidServiceRequest(data) {
+      return data.keys().hasAll([
+          'requestId',
+          'customerId',
+          'customerName',
+          'customerPhone',
+          'serviceType',
+          'address',
+          'pincode',
+          'status',
+          'slaMinutes',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'requestId',
+          'customerId',
+          'customerName',
+          'customerPhone',
+          'serviceType',
+          'address',
+          'pincode',
+          'notes',
+          'prescriptionPhotoDataUrl',
+          'status',
+          'assignedPartnerId',
+          'assignedPartnerName',
+          'assignedPartnerRole',
+          'assignedDoctorId',
+          'assignedDoctorName',
+          'slaMinutes',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidId(data.requestId) &&
+        isValidId(data.customerId) &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100 &&
+        data.customerPhone is string && data.customerPhone.size() == 10 && data.customerPhone.matches('^[6-9][0-9]{9}$') &&
+        data.serviceType in ['medicine_delivery', 'home_treatment', 'home_icu', 'sample_collection'] &&
+        data.address is string && data.address.size() >= 8 && data.address.size() <= 300 &&
+        data.pincode is string && data.pincode.size() == 6 && data.pincode.matches('^[1-9][0-9]{5}$') &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
+        (!('prescriptionPhotoDataUrl' in data) || (data.prescriptionPhotoDataUrl is string && data.prescriptionPhotoDataUrl.size() <= 180000)) &&
+        data.status in ['requested', 'assigned', 'en_route', 'in_progress', 'completed', 'cancelled'] &&
+        (!('assignedPartnerId' in data) || (data.assignedPartnerId is string && data.assignedPartnerId.size() <= 128)) &&
+        (!('assignedPartnerName' in data) || (data.assignedPartnerName is string && data.assignedPartnerName.size() <= 100)) &&
+        (!('assignedPartnerRole' in data) || (data.assignedPartnerRole is string && data.assignedPartnerRole.size() <= 32)) &&
+        (!('assignedDoctorId' in data) || (data.assignedDoctorId is string && data.assignedDoctorId.size() <= 128)) &&
+        (!('assignedDoctorName' in data) || (data.assignedDoctorName is string && data.assignedDoctorName.size() <= 100)) &&
+        data.slaMinutes is number && data.slaMinutes == 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+        data.createdAt is timestamp;
+    }
+
+    // Collection: /users/{userId} (PII Isolated: Owner or Admin only)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        hasRequiredRoleCredentials(incoming()) &&
+        incoming().uid == userId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            userId == request.auth.uid &&
+            (
+              (incoming().role == 'customer' && incoming().approvalStatus == 'approved') ||
+              (incoming().role in ['health_partner', 'delivery_partner', 'doctor'] && incoming().approvalStatus == 'pending')
+            )
+          )
+        );
+
+      allow update: if isVerifiedUser() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        hasRequiredRoleCredentials(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().approvalStatus == existing().approvalStatus &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName',
+              'phone',
+              'phoneVerified',
+              'specialization',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Collection: /serviceRequests/{requestId} (1-Hour Healthcare Requests)
+    match /serviceRequests/{requestId} {
+      allow get: if isValidId(requestId) && isVerifiedUser() && (
+        isAdmin() ||
+        existing().customerId == request.auth.uid ||
+        ('assignedPartnerId' in existing() && existing().assignedPartnerId == request.auth.uid) ||
+        ('assignedDoctorId' in existing() && existing().assignedDoctorId == request.auth.uid)
+      );
+
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        resource.data.customerId == request.auth.uid ||
+        ('assignedPartnerId' in resource.data && resource.data.assignedPartnerId == request.auth.uid) ||
+        ('assignedDoctorId' in resource.data && resource.data.assignedDoctorId == request.auth.uid)
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidServiceRequest(incoming()) &&
+        incoming().requestId == requestId &&
+        incoming().customerId == request.auth.uid &&
+        incoming().status == 'requested' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(requestId) &&
+        isValidServiceRequest(incoming()) &&
+        incoming().requestId == existing().requestId &&
+        incoming().customerId == existing().customerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            !(existing().status in ['completed', 'cancelled']) &&
+            existing().customerId == request.auth.uid &&
+            existing().status == 'requested' &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            !(existing().status in ['completed', 'cancelled']) &&
+            (
+              ('assignedPartnerId' in existing() && existing().assignedPartnerId == request.auth.uid) ||
+              ('assignedDoctorId' in existing() && existing().assignedDoctorId == request.auth.uid)
+            ) &&
+            isApprovedPartner(request.auth.uid) &&
+            incoming().status in ['en_route', 'in_progress', 'completed'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    // Collection: /admins/{adminId}
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isBootstrappedAdmin();
+      allow create: if isValidId(adminId) && isAdmin() && isValidAdminRecord(incoming()) && incoming().uid == adminId && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(adminId) && isAdmin();
+    }
+  }
+}
