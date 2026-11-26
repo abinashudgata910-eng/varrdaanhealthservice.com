@@ -1,14 +1,18 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   Cloud,
+  ExternalLink,
   Eye,
   EyeOff,
   Lock,
+  MessageCircle,
   ShieldCheck,
   Upload,
   UserPlus,
 } from 'lucide-react';
 import {
+  DoctorDepartment,
   RegistrationPayload,
   UserRole,
   VardaanUser,
@@ -18,18 +22,22 @@ import {
   AuthStatusResponse,
   claimAdminPasswordApi,
   fetchAuthStatusApi,
+  forgotPasswordWhatsAppApi,
   loginWithPasswordApi,
   registerPasswordApi,
 } from '../../utils/authClient';
+import { MEDICAL_DEPARTMENTS } from '../../utils/dispatchRouting';
 import { compressImageFileToDataUrl } from '../../utils/imageCompressor';
 import { evaluatePasswordStrength } from '../../utils/passwordStrength';
 import {
+  buildVardaanWhatsAppUrl,
   initialApprovalStatusForRole,
   isValidIndianMobile,
   normalizeIndianMobile,
   RegistrationValidationErrors,
   ROLE_LABELS,
   validateRegistrationPayload,
+  VARDAAN_BRAND,
 } from '../../utils/vardaan';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 
@@ -82,11 +90,20 @@ export function OtpAuthPortal({
   const [syncBusy, setSyncBusy] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
+  // Forgot Password via WhatsApp state
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotError, setForgotError] = useState('');
+  const [forgotSuccess, setForgotSuccess] = useState('');
+  const [forgotNeedsManualSupport, setForgotNeedsManualSupport] = useState(false);
+
   // Registration fields
   const [fullName, setFullName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
   const [registrationNumber, setRegistrationNumber] = useState('');
   const [drivingLicenseNumber, setDrivingLicenseNumber] = useState('');
+  const [doctorDepartment, setDoctorDepartment] =
+    useState<DoctorDepartment>('general_medicine');
   const [specialization, setSpecialization] = useState('');
   const [documentPhotoName, setDocumentPhotoName] = useState('');
   const [documentPhotoDataUrl, setDocumentPhotoDataUrl] = useState('');
@@ -111,6 +128,10 @@ export function OtpAuthPortal({
     setShowConfirmPassword(false);
     setAuthError('');
     setRegErrors({});
+    setShowForgotPassword(false);
+    setForgotError('');
+    setForgotSuccess('');
+    setForgotNeedsManualSupport(false);
   };
 
   const handleRoleSwitch = (role: UserRole) => {
@@ -272,6 +293,45 @@ export function OtpAuthPortal({
     }
   };
 
+  // Forgot Password -> Sends new strong temporary password directly to user's WhatsApp
+  const handleForgotPasswordSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setForgotError('');
+    setForgotSuccess('');
+    setForgotNeedsManualSupport(false);
+
+    if (!isValidIndianMobile(phoneInput)) {
+      setForgotError(
+        'Please enter your registered 10-digit Indian WhatsApp mobile number starting with 6–9.'
+      );
+      return;
+    }
+
+    const cleanPhone = normalizeIndianMobile(phoneInput);
+    setForgotBusy(true);
+    try {
+      const res = await forgotPasswordWhatsAppApi(selectedRole, cleanPhone);
+      if (!res.ok) {
+        if (res.configured === false) {
+          setForgotNeedsManualSupport(true);
+        }
+        setForgotError(
+          res.error || 'Unable to send password recovery message on WhatsApp.'
+        );
+        return;
+      }
+      setForgotSuccess(
+        res.message ||
+          `A new strong password has been sent directly to your WhatsApp (+91 ${cleanPhone}). Check WhatsApp and sign in now.`
+      );
+      setPassword('');
+    } catch {
+      setForgotError('Unable to reach password recovery service. Please try again.');
+    } finally {
+      setForgotBusy(false);
+    }
+  };
+
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -321,6 +381,7 @@ export function OtpAuthPortal({
       email: contactEmail,
       registrationNumber,
       drivingLicenseNumber,
+      department: selectedRole === 'doctor' ? doctorDepartment : undefined,
       specialization,
       documentPhotoName,
       documentPhotoDataUrl,
@@ -357,6 +418,7 @@ export function OtpAuthPortal({
           selectedRole === 'delivery_partner'
             ? drivingLicenseNumber.trim()
             : undefined,
+        department: selectedRole === 'doctor' ? doctorDepartment : undefined,
         specialization: specialization.trim() || undefined,
         documentPhotoName: documentPhotoName || undefined,
         documentPhotoDataUrl: documentPhotoDataUrl || undefined,
@@ -657,7 +719,7 @@ export function OtpAuthPortal({
             )}
 
             {/* STANDARD STRONG PASSWORD LOGIN FORM */}
-            {!showAdminFirstRunSetup && (
+            {!showAdminFirstRunSetup && !showForgotPassword && (
               <form
                 onSubmit={handlePasswordLoginSubmit}
                 noValidate
@@ -692,12 +754,27 @@ export function OtpAuthPortal({
                   </div>
 
                   <div>
-                    <label
-                      htmlFor="login-password-input"
-                      className="block text-xs font-semibold text-slate-800"
-                    >
-                      Strong Password *
-                    </label>
+                    <div className="flex items-center justify-between gap-2">
+                      <label
+                        htmlFor="login-password-input"
+                        className="block text-xs font-semibold text-slate-800"
+                      >
+                        Strong Password *
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowForgotPassword(true);
+                          setForgotError('');
+                          setForgotSuccess('');
+                          setForgotNeedsManualSupport(false);
+                          setAuthError('');
+                        }}
+                        className="text-xs font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
                     <div className="relative mt-1.5">
                       <input
                         id="login-password-input"
@@ -743,6 +820,134 @@ export function OtpAuthPortal({
                     {submitting
                       ? 'Verifying Credentials...'
                       : `Sign In to ${ROLE_LABELS[selectedRole]} Portal`}
+                  </span>
+                </button>
+
+                <p className="text-center text-xs text-slate-500">
+                  Once signed in, your account stays active on this device until you explicitly click Sign Out.
+                </p>
+              </form>
+            )}
+
+            {/* FORGOT PASSWORD -> DIRECT WHATSAPP DELIVERY PANEL */}
+            {!showAdminFirstRunSetup && showForgotPassword && (
+              <form
+                onSubmit={handleForgotPasswordSubmit}
+                noValidate
+                className="space-y-4 rounded-xl border border-emerald-200 bg-emerald-50/40 p-5"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                      <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                      <span>Direct WhatsApp Password Recovery</span>
+                    </div>
+                    <h3 className="mt-1 text-base font-bold text-slate-950">
+                      Send New {ROLE_LABELS[selectedRole]} Password to WhatsApp
+                    </h3>
+                    <p className="mt-1 text-xs text-slate-600">
+                      Enter your registered 10-digit mobile number. We will generate a new
+                      strong temporary password and message it directly to your WhatsApp.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowForgotPassword(false);
+                      setForgotError('');
+                      setForgotSuccess('');
+                      setForgotNeedsManualSupport(false);
+                    }}
+                    className="text-xs font-semibold text-slate-600 hover:text-slate-950 underline cursor-pointer"
+                  >
+                    Back to Sign In
+                  </button>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="forgot-mobile-input"
+                    className="block text-xs font-semibold text-slate-800"
+                  >
+                    Registered WhatsApp Mobile Number (10 digits) *
+                  </label>
+                  <div className="mt-1.5 flex">
+                    <span className="inline-flex min-h-[44px] items-center rounded-l-lg border border-r-0 border-slate-200 bg-white px-3 font-mono text-sm text-slate-600">
+                      +91
+                    </span>
+                    <input
+                      id="forgot-mobile-input"
+                      type="tel"
+                      inputMode="numeric"
+                      maxLength={14}
+                      value={phoneInput}
+                      onChange={(e) => {
+                        setPhoneInput(e.target.value);
+                        setForgotError('');
+                      }}
+                      placeholder="Enter registered 10-digit WhatsApp number"
+                      className="min-h-[44px] w-full rounded-r-lg border border-slate-200 bg-white px-3.5 font-mono text-sm text-slate-950 focus:border-[#0F766E] focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                {forgotError && (
+                  <div
+                    role="alert"
+                    className="space-y-3 rounded-lg border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-950"
+                  >
+                    <p className="font-medium text-red-800">{forgotError}</p>
+                    {forgotNeedsManualSupport && (
+                      <a
+                        href={buildVardaanWhatsAppUrl(
+                          `Namaste Vardaan Health! I forgot my ${ROLE_LABELS[selectedRole]} account password for mobile +91 ${normalizeIndianMobile(phoneInput) || phoneInput}. Please send my password reset directly on WhatsApp.`
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-[#15803D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#166534]"
+                      >
+                        <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                        <span>
+                          Request Reset on Vardaan WhatsApp ({VARDAAN_BRAND.phoneDisplay})
+                        </span>
+                        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {forgotSuccess && (
+                  <div
+                    role="status"
+                    className="flex items-start gap-2 rounded-lg border border-emerald-200 bg-white p-3.5 text-xs font-medium text-emerald-900"
+                  >
+                    <CheckCircle2
+                      className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700"
+                      aria-hidden="true"
+                    />
+                    <div className="space-y-2">
+                      <p>{forgotSuccess}</p>
+                      <button
+                        type="button"
+                        onClick={() => setShowForgotPassword(false)}
+                        className="inline-flex min-h-[36px] items-center rounded-md bg-[#0F766E] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#115E59] cursor-pointer"
+                      >
+                        Return to Sign In
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={forgotBusy}
+                  className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-lg bg-[#15803D] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#166534] disabled:opacity-60 cursor-pointer"
+                >
+                  <MessageCircle className="h-4 w-4" aria-hidden="true" />
+                  <span>
+                    {forgotBusy
+                      ? 'Sending Password to WhatsApp...'
+                      : 'Send New Password to My WhatsApp'}
                   </span>
                 </button>
               </form>
@@ -920,56 +1125,87 @@ export function OtpAuthPortal({
               />
             </div>
 
-            {/* Doctor & Health Partner: Registration No. + Certificate Photo */}
+            {/* Doctor & Health Partner: Registration No. + Department + Qualification */}
             {(selectedRole === 'doctor' || selectedRole === 'health_partner') && (
-              <div className="grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label
-                    htmlFor="reg-council-no"
-                    className="block text-xs font-semibold text-slate-800"
-                  >
-                    {selectedRole === 'doctor'
-                      ? 'Medical Registration Number (NMC / SMC) *'
-                      : 'Clinical / Nursing / Paramedical Registration No. *'}
-                  </label>
-                  <input
-                    id="reg-council-no"
-                    type="text"
-                    value={registrationNumber}
-                    onChange={(e) => setRegistrationNumber(e.target.value)}
-                    placeholder={
-                      selectedRole === 'doctor'
-                        ? 'e.g., NMC-OD-44921'
-                        : 'e.g., INC-OD-77821'
-                    }
-                    className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3.5 font-mono text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
-                  />
-                  {regErrors.registrationNumber && (
-                    <p role="alert" className="mt-1 text-xs text-red-700">
-                      {regErrors.registrationNumber}
+              <div className="space-y-4">
+                {selectedRole === 'doctor' && (
+                  <div>
+                    <label
+                      htmlFor="reg-doctor-dept"
+                      className="block text-xs font-semibold text-slate-800"
+                    >
+                      Medical Department (Used for Departmental Consultation Routing) *
+                    </label>
+                    <select
+                      id="reg-doctor-dept"
+                      value={doctorDepartment}
+                      onChange={(e) =>
+                        setDoctorDepartment(e.target.value as DoctorDepartment)
+                      }
+                      className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3.5 text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                    >
+                      {MEDICAL_DEPARTMENTS.map((dept) => (
+                        <option key={dept.id} value={dept.id}>
+                          {dept.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Customer consultation requests for this department will broadcast instantly
+                      to all approved doctors in the same department.
                     </p>
-                  )}
-                </div>
+                  </div>
+                )}
 
-                <div>
-                  <label
-                    htmlFor="reg-spec"
-                    className="block text-xs font-semibold text-slate-800"
-                  >
-                    Specialization / Service Qualification
-                  </label>
-                  <input
-                    id="reg-spec"
-                    type="text"
-                    value={specialization}
-                    onChange={(e) => setSpecialization(e.target.value)}
-                    placeholder={
-                      selectedRole === 'doctor'
-                        ? 'e.g., MD Internal Medicine / Home ICU'
-                        : 'e.g., ICU Nurse / Phlebotomist / IV Care'
-                    }
-                    className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3.5 text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
-                  />
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label
+                      htmlFor="reg-council-no"
+                      className="block text-xs font-semibold text-slate-800"
+                    >
+                      {selectedRole === 'doctor'
+                        ? 'Medical Registration Number (NMC / SMC) *'
+                        : 'Clinical / Nursing / Paramedical Registration No. *'}
+                    </label>
+                    <input
+                      id="reg-council-no"
+                      type="text"
+                      value={registrationNumber}
+                      onChange={(e) => setRegistrationNumber(e.target.value)}
+                      placeholder={
+                        selectedRole === 'doctor'
+                          ? 'e.g., NMC-OD-44921'
+                          : 'e.g., INC-OD-77821'
+                      }
+                      className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3.5 font-mono text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                    />
+                    {regErrors.registrationNumber && (
+                      <p role="alert" className="mt-1 text-xs text-red-700">
+                        {regErrors.registrationNumber}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="reg-spec"
+                      className="block text-xs font-semibold text-slate-800"
+                    >
+                      Specialization / Service Qualification
+                    </label>
+                    <input
+                      id="reg-spec"
+                      type="text"
+                      value={specialization}
+                      onChange={(e) => setSpecialization(e.target.value)}
+                      placeholder={
+                        selectedRole === 'doctor'
+                          ? 'e.g., MS Obstetrics & Gynecology / DM Endocrinology'
+                          : 'e.g., ICU Nurse / Phlebotomist / IV Care'
+                      }
+                      className="mt-1.5 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3.5 text-sm text-slate-900 focus:border-[#0F766E] focus:outline-none"
+                    />
+                  </div>
                 </div>
               </div>
             )}

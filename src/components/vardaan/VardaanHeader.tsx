@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Menu, ShieldCheck, X } from 'lucide-react';
 import { AppView, VardaanUser } from '../../types/vardaan';
 import { ROLE_LABELS } from '../../utils/vardaan';
+import { PWAInstallButton } from './PWAInstallButton';
 import { VardaanLogo } from './VardaanLogo';
 
 interface VardaanHeaderProps {
@@ -73,8 +74,9 @@ export function VardaanHeader({
           })}
         </nav>
 
-        {/* Zone 3: 1 Primary Action CTA + Mobile Hamburger */}
+        {/* Zone 3: Install App (when available) + Primary Action CTA + Mobile Hamburger */}
         <div className="flex items-center gap-2 shrink-0">
+          <PWAInstallButton variant="header" />
           <button
             type="button"
             onClick={() => handleNav('portal')}

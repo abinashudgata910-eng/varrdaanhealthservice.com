@@ -6,9 +6,12 @@ import {
   ExternalLink,
   MapPin,
   QrCode,
+  Radio,
+  Stethoscope,
   Upload,
 } from 'lucide-react';
 import {
+  DoctorDepartment,
   PaymentMethod,
   PaymentSettlementRecord,
   ServiceBookingPayload,
@@ -16,6 +19,11 @@ import {
   ServiceType,
   VardaanUser,
 } from '../../types/vardaan';
+import {
+  getDepartmentLabel,
+  getEligibleBroadcastRecipients,
+  MEDICAL_DEPARTMENTS,
+} from '../../utils/dispatchRouting';
 import { compressImageFileToDataUrl } from '../../utils/imageCompressor';
 import {
   buildGoogleMapsPinUrl,
@@ -46,6 +54,7 @@ interface ServiceBookingViewProps {
   initialService: ServiceType;
   initialMapLocation?: SelectedMapLocation | null;
   currentUser: VardaanUser | null;
+  users?: VardaanUser[];
   onCreateRequest: (record: ServiceRequestRecord) => Promise<void>;
   onCreateSettlement?: (record: PaymentSettlementRecord) => Promise<void>;
   onGoToPortal: () => void;
@@ -55,11 +64,14 @@ export function ServiceBookingView({
   initialService,
   initialMapLocation,
   currentUser,
+  users = [],
   onCreateRequest,
   onCreateSettlement,
   onGoToPortal,
 }: ServiceBookingViewProps) {
   const [serviceType, setServiceType] = useState<ServiceType>(initialService);
+  const [doctorDepartment, setDoctorDepartment] =
+    useState<DoctorDepartment>('gynecology');
   const [customerName, setCustomerName] = useState(currentUser?.fullName || '');
   const [customerPhone, setCustomerPhone] = useState(currentUser?.phone || '');
   const [address, setAddress] = useState(initialMapLocation?.formattedAddress || '');
@@ -138,6 +150,8 @@ export function ServiceBookingView({
     e.preventDefault();
     const payload: ServiceBookingPayload = {
       serviceType,
+      doctorDepartment:
+        serviceType === 'doctor_consultation' ? doctorDepartment : undefined,
       customerName,
       customerPhone,
       address,
@@ -173,12 +187,23 @@ export function ServiceBookingView({
     try {
       const now = Date.now();
       const normalizedPhone = normalizeIndianMobile(customerPhone);
+      const chosenDept =
+        serviceType === 'doctor_consultation' ? doctorDepartment : undefined;
+      const broadcastTargetText =
+        serviceType === 'medicine_delivery'
+          ? 'Broadcasted to all approved Delivery Partners.'
+          : serviceType === 'doctor_consultation'
+            ? `Broadcasted to all approved ${getDepartmentLabel(chosenDept)} doctors.`
+            : 'Broadcasted to all approved Health Partners.';
+
+      const customerUid = currentUser?.uid || `cust-${normalizedPhone}`;
       const record: ServiceRequestRecord = {
         requestId: generateRequestId(),
-        customerId: currentUser?.uid || `cust-${normalizedPhone}`,
+        customerId: customerUid,
         customerName: customerName.trim(),
         customerPhone: normalizedPhone,
         serviceType,
+        doctorDepartment: chosenDept,
         address: address.trim(),
         pincode: pincode.trim(),
         latitude: pinnedCoords?.lat,
@@ -192,6 +217,17 @@ export function ServiceBookingView({
         assignedPartnerRole: '',
         assignedDoctorId: '',
         assignedDoctorName: '',
+        activityLog: [
+          {
+            timestampMs: now,
+            actorUid: customerUid,
+            actorName: customerName.trim(),
+            actorRole: 'customer',
+            action: 'created',
+            status: 'requested',
+            note: broadcastTargetText,
+          },
+        ],
         slaMinutes: 60,
         createdAtMs: now,
         updatedAtMs: now,
@@ -243,6 +279,9 @@ export function ServiceBookingView({
     const waText = [
       `Namaste Vardaan Health! Urgent 1-Hour Care Request: ${createdRecord.requestId}`,
       `Service: ${getServiceLabel(createdRecord.serviceType)}`,
+      createdRecord.doctorDepartment
+        ? `Department: ${getDepartmentLabel(createdRecord.doctorDepartment)}`
+        : '',
       `Patient: ${createdRecord.customerName}`,
       `Phone: +91 ${createdRecord.customerPhone}`,
       `Address: ${createdRecord.address} - ${createdRecord.pincode}`,
@@ -260,6 +299,13 @@ export function ServiceBookingView({
       .filter(Boolean)
       .join('\n');
 
+    const confirmationBroadcastLabel =
+      createdRecord.serviceType === 'medicine_delivery'
+        ? 'Broadcasted to all approved Delivery Partners'
+        : createdRecord.serviceType === 'doctor_consultation'
+          ? `Broadcasted to all approved ${getDepartmentLabel(createdRecord.doctorDepartment)} doctors`
+          : 'Broadcasted to all approved Health Partners';
+
     return (
       <section className="mx-auto max-w-[820px] px-4 py-12 sm:px-6 lg:px-8">
         <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
@@ -273,11 +319,15 @@ export function ServiceBookingView({
                 Request {createdRecord.requestId} Generated &middot; 60:00 SLA Clock Started
               </p>
               <h1 className="mt-1 text-2xl font-bold text-slate-950">
-                {getServiceLabel(createdRecord.serviceType)} Confirmed
+                {getServiceLabel(createdRecord.serviceType)}
+                {createdRecord.doctorDepartment
+                  ? ` (${getDepartmentLabel(createdRecord.doctorDepartment)})`
+                  : ''}{' '}
+                Confirmed
               </h1>
               <p className="mt-2 text-sm text-slate-600">
-                Our Admin dispatch desk has received your request. An approved Vardaan
-                Health specialist will reach your doorstep within 1 hour.
+                {confirmationBroadcastLabel}. The first specialist to accept locks your
+                request exclusively while Vardaan Admin monitors every step within 1 hour.
               </p>
             </div>
           </div>
@@ -290,9 +340,9 @@ export function ServiceBookingView({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-slate-500">1-Hour SLA Target</dt>
-              <dd className="mt-0.5 font-mono font-semibold text-[#0F766E]">
-                Within 60 minutes of booking
+              <dt className="text-xs text-slate-500">Live Broadcast Routing</dt>
+              <dd className="mt-0.5 font-semibold text-[#0F766E]">
+                {confirmationBroadcastLabel}
               </dd>
             </div>
             <div className="sm:col-span-2">
@@ -398,13 +448,13 @@ export function ServiceBookingView({
         noValidate
         className="mt-7 space-y-6 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8"
       >
-        {/* 4 Service Options */}
+        {/* 5 Service Options */}
         <div>
           <p className="text-xs font-semibold text-slate-800">Select Healthcare Service *</p>
           <div
             role="group"
             aria-label="Select Vardaan Health service"
-            className="mt-2.5 grid gap-3 sm:grid-cols-2"
+            className="mt-2.5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
           >
             {SERVICE_CATALOG.map((service) => {
               const selected = serviceType === service.id;
@@ -429,6 +479,65 @@ export function ServiceBookingView({
             })}
           </div>
         </div>
+
+        {/* Departmental Doctor Routing Selector */}
+        {serviceType === 'doctor_consultation' && (
+          <div className="rounded-xl border border-teal-200 bg-teal-50/50 p-4 sm:p-5">
+            <label
+              htmlFor="book-doctor-department"
+              className="flex items-center gap-1.5 text-xs font-semibold text-slate-900"
+            >
+              <Stethoscope className="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
+              <span>Select Specialist Medical Department *</span>
+            </label>
+            <select
+              id="book-doctor-department"
+              value={doctorDepartment}
+              onChange={(e) => setDoctorDepartment(e.target.value as DoctorDepartment)}
+              className="mt-2 min-h-[44px] w-full rounded-lg border border-slate-200 bg-white px-3.5 text-sm font-medium text-slate-950 focus:border-[#0F766E] focus:outline-none"
+            >
+              {MEDICAL_DEPARTMENTS.map((dept) => (
+                <option key={dept.id} value={dept.id}>
+                  {dept.label}
+                </option>
+              ))}
+            </select>
+            {errors.doctorDepartment && (
+              <p role="alert" className="mt-1 text-xs text-red-700">
+                {errors.doctorDepartment}
+              </p>
+            )}
+            <p className="mt-2 text-xs text-slate-700">
+              Your consultation request will broadcast immediately to all approved{' '}
+              <strong>{getDepartmentLabel(doctorDepartment)}</strong> doctors (
+              {
+                getEligibleBroadcastRecipients(
+                  { serviceType: 'doctor_consultation', doctorDepartment },
+                  users
+                ).length
+              }{' '}
+              currently active). Once one doctor accepts, it locks exclusively to them.
+            </p>
+          </div>
+        )}
+
+        {serviceType !== 'doctor_consultation' && (
+          <div className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-700">
+            <Radio className="mt-0.5 h-4 w-4 shrink-0 text-[#0F766E]" aria-hidden="true" />
+            <span>
+              <strong>Instant Broadcast Dispatch:</strong> This request will alert all approved{' '}
+              {serviceType === 'medicine_delivery'
+                ? `Delivery Partners (${
+                    getEligibleBroadcastRecipients({ serviceType }, users).length
+                  } active)`
+                : `Health Partners (${
+                    getEligibleBroadcastRecipients({ serviceType }, users).length
+                  } active)`}
+              . Once the first partner accepts, the request and all follow-up footprints lock
+              exclusively to them and Admin.
+            </span>
+          </div>
+        )}
 
         <div className="grid gap-4 sm:grid-cols-2">
           <div>

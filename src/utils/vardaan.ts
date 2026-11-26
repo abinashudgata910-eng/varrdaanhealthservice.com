@@ -60,6 +60,17 @@ export const SERVICE_CATALOG: {
     highlights: ['Registered clinical nurses', 'Doctor-supervised protocols', 'Sterile single-use kits'],
   },
   {
+    id: 'doctor_consultation',
+    title: 'Doctor Consultation',
+    subtitle: 'Departmental specialist doctor consultation (Gynecology, Diabetology/Endocrinology, Cardiology, General & more) within 60 minutes.',
+    slaLabel: 'Within 60 mins',
+    startingFee: 'From ₹599 / consult',
+    assignedRoleHint: 'doctor',
+    image: '/src/assets/images/vardaan_hero_care_1795343726073.jpg',
+    imageAlt: 'Specialist Indian doctor consulting with patient at home',
+    highlights: ['Routed to matching department doctors', 'Gynecology, Diabetes, Heart & General', 'Verified NMC/SMC registered physicians'],
+  },
+  {
     id: 'home_icu',
     title: 'Home ICU Setup',
     subtitle: 'Rapid hospital-grade ICU setup at home with cardiac monitor, oxygen concentrator, and critical-care staff.',
@@ -173,12 +184,18 @@ export interface BookingValidationErrors {
   customerPhone?: string;
   address?: string;
   pincode?: string;
+  doctorDepartment?: string;
 }
 
 export function validateServiceBooking(
   payload: ServiceBookingPayload
 ): BookingValidationErrors {
   const errors: BookingValidationErrors = {};
+
+  if (payload.serviceType === 'doctor_consultation' && !payload.doctorDepartment) {
+    errors.doctorDepartment =
+      'Please select the medical department (e.g., Gynecology, Diabetology / Endocrinology).';
+  }
 
   if (!payload.customerName.trim() || payload.customerName.trim().length < 2) {
     errors.customerName = 'Patient or contact name is required.';

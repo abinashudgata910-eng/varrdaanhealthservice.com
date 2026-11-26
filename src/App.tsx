@@ -14,7 +14,10 @@ import {
 } from 'firebase/firestore';
 import { ErrorBoundary } from './components/vardaan/ErrorBoundary';
 import { GoogleMapsProvider } from './components/vardaan/GoogleMapsContext';
+import { MobileBottomNav } from './components/vardaan/MobileBottomNav';
+import { OfflineIndicator } from './components/vardaan/OfflineIndicator';
 import { OtpAuthPortal } from './components/vardaan/OtpAuthPortal';
+import { PrivacyPolicyModal } from './components/vardaan/PrivacyPolicyModal';
 import { RoleWorkspace } from './components/vardaan/RoleWorkspace';
 import { ServiceBookingView } from './components/vardaan/ServiceBookingView';
 import { VardaanContact } from './components/vardaan/VardaanContact';
@@ -37,6 +40,7 @@ import {
 import {
   AppView,
   ApprovalStatus,
+  DoctorDepartment,
   PaymentSettlementRecord,
   ServiceRequestRecord,
   ServiceType,
@@ -46,6 +50,17 @@ import {
   VardaanUser,
   WhatsAppLoginVerification,
 } from './types/vardaan';
+import {
+  fetchActiveSessionApi,
+  logoutSessionApi,
+} from './utils/authClient';
+import {
+  appendStatusFootprint,
+  buildAcceptRequestPatch,
+  getDepartmentLabel,
+  getEligibleBroadcastRecipients,
+  isValidDoctorDepartment,
+} from './utils/dispatchRouting';
 import { VARDAAN_UPI } from './utils/settlements';
 import { getServiceLabel, ROLE_LABELS } from './utils/vardaan';
 import { sendWhatsAppNotificationApi } from './utils/whatsappClient';
@@ -53,11 +68,63 @@ import { sendWhatsAppNotificationApi } from './utils/whatsappClient';
 const USERS_STORAGE_KEY = 'vardaan_users_v1';
 const REQUESTS_STORAGE_KEY = 'vardaan_requests_v1';
 const SETTLEMENTS_STORAGE_KEY = 'vardaan_settlements_v1';
+// Stores ONLY a non-secret active profile pointer (uid, role, phone — never tokens or passwords)
+const ACTIVE_DEVICE_USER_KEY = 'vardaan_active_device_user_v1';
 const BOOTSTRAPPED_ADMIN_EMAILS = new Set([
   'abinashudgata910@gmail.com',
   'vardaanhealthcare4@gmail.com',
 ]);
 const BOOTSTRAPPED_ADMIN_PHONES = new Set(['+919861312048']);
+
+interface ActiveDevicePointer {
+  uid: string;
+  role: UserRole;
+  phone: string;
+}
+
+function readActiveDevicePointer(): ActiveDevicePointer | null {
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_DEVICE_USER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<ActiveDevicePointer>;
+    if (
+      typeof parsed.uid === 'string' &&
+      parsed.uid &&
+      typeof parsed.role === 'string' &&
+      typeof parsed.phone === 'string'
+    ) {
+      return {
+        uid: parsed.uid,
+        role: parsed.role as UserRole,
+        phone: parsed.phone,
+      };
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return null;
+}
+
+function saveActiveDevicePointer(user: VardaanUser): void {
+  try {
+    const pointer: ActiveDevicePointer = {
+      uid: user.uid,
+      role: user.role,
+      phone: user.phone,
+    };
+    window.localStorage.setItem(ACTIVE_DEVICE_USER_KEY, JSON.stringify(pointer));
+  } catch {
+    // Ignore quota errors
+  }
+}
+
+function clearActiveDevicePointer(): void {
+  try {
+    window.localStorage.removeItem(ACTIVE_DEVICE_USER_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 function isVerifiedFirebaseUser(user: User | null): boolean {
   return Boolean(user && (user.emailVerified || user.phoneNumber));
@@ -124,7 +191,11 @@ function loadStoredUsers(): VardaanUser[] {
     if (!raw) return SEED_USERS;
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.length > 0) {
-      return parsed as VardaanUser[];
+      // Ensure any newly introduced departmental seed doctors/users are merged without overwriting existing users
+      const stored = parsed as VardaanUser[];
+      const existingUids = new Set(stored.map((u) => u.uid));
+      const missingSeeds = SEED_USERS.filter((u) => !existingUids.has(u.uid));
+      return missingSeeds.length > 0 ? [...stored, ...missingSeeds] : stored;
     }
   } catch {
     // Fallback to seed users
@@ -199,6 +270,9 @@ function buildFirestoreUserPayload(user: VardaanUser, docUid: string) {
   if (user.specialization) {
     payload.specialization = user.specialization.trim().slice(0, 100);
   }
+  if (user.department && isValidDoctorDepartment(user.department)) {
+    payload.department = user.department;
+  }
   if (user.documentPhotoName) {
     payload.documentPhotoName = user.documentPhotoName.trim().slice(0, 160);
   }
@@ -235,6 +309,21 @@ function buildFirestoreRequestPayload(
     updatedAt: serverTimestamp(),
   };
 
+  if (record.doctorDepartment && isValidDoctorDepartment(record.doctorDepartment)) {
+    payload.doctorDepartment = record.doctorDepartment;
+  }
+  if (record.acceptedByUid) {
+    payload.acceptedByUid = record.acceptedByUid.slice(0, 128);
+  }
+  if (record.acceptedByName) {
+    payload.acceptedByName = record.acceptedByName.slice(0, 100);
+  }
+  if (record.acceptedByRole) {
+    payload.acceptedByRole = record.acceptedByRole.slice(0, 32);
+  }
+  if (typeof record.acceptedAtMs === 'number' && Number.isFinite(record.acceptedAtMs)) {
+    payload.acceptedAtMs = record.acceptedAtMs;
+  }
   if (record.prescriptionPhotoDataUrl) {
     payload.prescriptionPhotoDataUrl = record.prescriptionPhotoDataUrl.slice(0, 180000);
   }
@@ -325,7 +414,10 @@ function VardaanHealthApp() {
   const [settlements, setSettlements] = useState<PaymentSettlementRecord[]>(() =>
     loadStoredSettlements()
   );
-  const [currentUserUid, setCurrentUserUid] = useState<string | null>(null);
+  const [currentUserUid, setCurrentUserUid] = useState<string | null>(() => {
+    const pointer = readActiveDevicePointer();
+    return pointer ? pointer.uid : null;
+  });
   const [whatsappSessionToken, setWhatsappSessionToken] = useState<string | null>(
     null
   );
@@ -334,6 +426,125 @@ function VardaanHealthApp() {
   const [draftMapLocation, setDraftMapLocation] =
     useState<SelectedMapLocation | null>(null);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState<boolean>(false);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState<boolean>(
+    () =>
+      window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase() ===
+      'privacy'
+  );
+
+  // Restore server-verified HttpOnly device session on startup/reopen (stays active until explicit Sign Out)
+  useEffect(() => {
+    let active = true;
+    void fetchActiveSessionApi().then((session) => {
+      if (!active || session === null) {
+        // Offline / unreachable server: keep non-secret device pointer for offline PWA viewing
+        return;
+      }
+      if (!session.authenticated || !session.phone || !session.role) {
+        // Authoritative unauthenticated response (e.g. signed out or cleared cookies)
+        clearActiveDevicePointer();
+        setCurrentUserUid(null);
+        setWhatsappSessionToken(null);
+        return;
+      }
+
+      const verifiedRole: UserRole = session.role;
+      const verifiedPhone: string = session.phone;
+      const pointer = readActiveDevicePointer();
+      setWhatsappSessionToken(session.sessionToken || null);
+      setUsers((prev) => {
+        const matched =
+          (pointer
+            ? prev.find(
+                (u) =>
+                  u.uid === pointer.uid &&
+                  u.role === verifiedRole &&
+                  u.phone === verifiedPhone
+              )
+            : undefined) ||
+          prev.find((u) => u.role === verifiedRole && u.phone === verifiedPhone);
+
+        if (matched) {
+          setCurrentUserUid(matched.uid);
+          saveActiveDevicePointer(matched);
+          return prev;
+        }
+
+        // Reconstruct minimal verified profile if browser cache was cleared while HttpOnly cookie remained valid
+        const now = Date.now();
+        const restored: VardaanUser =
+          verifiedRole === 'admin'
+            ? {
+                uid: `admin-${verifiedPhone}`,
+                role: 'admin',
+                fullName: 'Vardaan Admin Desk',
+                phone: verifiedPhone,
+                phoneVerified: true,
+                email: 'vardaanhealthcare4@gmail.com',
+                approvalStatus: 'approved',
+                createdAtMs: now,
+                updatedAtMs: now,
+              }
+            : {
+                uid: `${verifiedRole.slice(0, 4)}-${verifiedPhone}`,
+                role: verifiedRole,
+                fullName: `${ROLE_LABELS[verifiedRole]} ${verifiedPhone.slice(-4)}`,
+                phone: verifiedPhone,
+                phoneVerified: true,
+                email: '',
+                approvalStatus: verifiedRole === 'customer' ? 'approved' : 'pending',
+                createdAtMs: now,
+                updatedAtMs: now,
+              };
+        setCurrentUserUid(restored.uid);
+        saveActiveDevicePointer(restored);
+        return [restored, ...prev];
+      });
+    });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Real-time cross-tab synchronization so accepting a request in one tab immediately hides it in other open partner tabs
+  useEffect(() => {
+    const onStorageSync = (e: StorageEvent) => {
+      if (e.key === REQUESTS_STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            setRequests(parsed as ServiceRequestRecord[]);
+          }
+        } catch {
+          // ignore invalid JSON
+        }
+      } else if (e.key === USERS_STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            setUsers(parsed as VardaanUser[]);
+          }
+        } catch {
+          // ignore invalid JSON
+        }
+      } else if (e.key === SETTLEMENTS_STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue);
+          if (Array.isArray(parsed)) {
+            setSettlements(parsed as PaymentSettlementRecord[]);
+          }
+        } catch {
+          // ignore invalid JSON
+        }
+      } else if (e.key === ACTIVE_DEVICE_USER_KEY && !e.newValue) {
+        setCurrentUserUid(null);
+        setWhatsappSessionToken(null);
+      }
+    };
+    window.addEventListener('storage', onStorageSync);
+    return () => window.removeEventListener('storage', onStorageSync);
+  }, []);
 
   // Global listener for Tier 1 & Tier 2 Google Maps Platform quota exhaustion
   useEffect(() => {
@@ -456,6 +667,9 @@ function VardaanHealthApp() {
                 specialization: data.specialization
                   ? String(data.specialization)
                   : undefined,
+                department: isValidDoctorDepartment(data.department)
+                  ? (data.department as DoctorDepartment)
+                  : undefined,
                 documentPhotoName: data.documentPhotoName
                   ? String(data.documentPhotoName)
                   : undefined,
@@ -491,6 +705,9 @@ function VardaanHealthApp() {
                 customerName: String(data.customerName || ''),
                 customerPhone: String(data.customerPhone || ''),
                 serviceType: (data.serviceType as ServiceType) || 'medicine_delivery',
+                doctorDepartment: isValidDoctorDepartment(data.doctorDepartment)
+                  ? (data.doctorDepartment as DoctorDepartment)
+                  : undefined,
                 address: String(data.address || ''),
                 pincode: String(data.pincode || ''),
                 notes: String(data.notes || ''),
@@ -503,6 +720,11 @@ function VardaanHealthApp() {
                 assignedPartnerRole: (data.assignedPartnerRole || '') as UserRole | '',
                 assignedDoctorId: String(data.assignedDoctorId || ''),
                 assignedDoctorName: String(data.assignedDoctorName || ''),
+                acceptedByUid: data.acceptedByUid ? String(data.acceptedByUid) : undefined,
+                acceptedByName: data.acceptedByName ? String(data.acceptedByName) : undefined,
+                acceptedByRole: (data.acceptedByRole || undefined) as UserRole | undefined,
+                acceptedAtMs:
+                  typeof data.acceptedAtMs === 'number' ? data.acceptedAtMs : undefined,
                 slaMinutes: 60,
                 createdAtMs: toMillis(data.createdAt, Date.now()),
                 updatedAtMs: toMillis(data.updatedAt, Date.now()),
@@ -558,6 +780,9 @@ function VardaanHealthApp() {
                 customerName: String(data.customerName || ''),
                 customerPhone: String(data.customerPhone || ''),
                 serviceType: (data.serviceType as ServiceType) || 'medicine_delivery',
+                doctorDepartment: isValidDoctorDepartment(data.doctorDepartment)
+                  ? (data.doctorDepartment as DoctorDepartment)
+                  : undefined,
                 address: String(data.address || ''),
                 pincode: String(data.pincode || ''),
                 notes: String(data.notes || ''),
@@ -570,6 +795,11 @@ function VardaanHealthApp() {
                 assignedPartnerRole: (data.assignedPartnerRole || '') as UserRole | '',
                 assignedDoctorId: String(data.assignedDoctorId || ''),
                 assignedDoctorName: String(data.assignedDoctorName || ''),
+                acceptedByUid: data.acceptedByUid ? String(data.acceptedByUid) : undefined,
+                acceptedByName: data.acceptedByName ? String(data.acceptedByName) : undefined,
+                acceptedByRole: (data.acceptedByRole || undefined) as UserRole | undefined,
+                acceptedAtMs:
+                  typeof data.acceptedAtMs === 'number' ? data.acceptedAtMs : undefined,
                 slaMinutes: 60,
                 createdAtMs: toMillis(data.createdAt, Date.now()),
                 updatedAtMs: toMillis(data.updatedAt, Date.now()),
@@ -677,6 +907,7 @@ function VardaanHealthApp() {
 
       setCurrentUserUid(verifiedUser.uid);
       setWhatsappSessionToken(verification.sessionToken);
+      saveActiveDevicePointer(verifiedUser);
 
       const fbUser = auth.currentUser;
       if (isVerifiedFirebaseUser(fbUser) && fbUser) {
@@ -688,7 +919,7 @@ function VardaanHealthApp() {
             buildFirestoreUserPayload(verifiedUser, targetUid),
             { merge: true }
           ).catch(() => {
-            // Firestore sync is non-blocking for verified WhatsApp login
+            // Firestore sync is non-blocking for verified password login
           });
         }
       }
@@ -697,6 +928,13 @@ function VardaanHealthApp() {
     },
     []
   );
+
+  const handleSignOut = useCallback(() => {
+    clearActiveDevicePointer();
+    setCurrentUserUid(null);
+    setWhatsappSessionToken(null);
+    void logoutSessionApi();
+  }, []);
 
   const handleRegisterUser = useCallback(
     async (newUser: VardaanUser) => {
@@ -837,18 +1075,160 @@ function VardaanHealthApp() {
         },
         whatsappSessionToken
       );
+
+      // Broadcast WhatsApp alert to all eligible approved partners / departmental doctors
+      const eligibleRecipients = getEligibleBroadcastRecipients(record, users);
+      const partnerPhones = eligibleRecipients
+        .map((u) => u.phone)
+        .filter(Boolean);
+      if (partnerPhones.length > 0 && whatsappSessionToken) {
+        void sendWhatsAppNotificationApi(
+          {
+            eventType: 'request_broadcast_partner',
+            toPhone: partnerPhones[0],
+            toPhones: partnerPhones,
+            requestId: record.requestId,
+            serviceLabel: getServiceLabel(record.serviceType),
+            departmentLabel: record.doctorDepartment
+              ? getDepartmentLabel(record.doctorDepartment)
+              : undefined,
+            address: record.address,
+            pincode: record.pincode,
+          },
+          whatsappSessionToken
+        );
+      }
     },
-    [whatsappSessionToken]
+    [users, whatsappSessionToken]
+  );
+
+  const handleAcceptRequest = useCallback(
+    async (
+      requestId: string,
+      actorUser: VardaanUser
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const now = Date.now();
+      const target = requests.find((r) => r.requestId === requestId);
+      if (!target) {
+        return { ok: false, error: 'Request not found.' };
+      }
+
+      const decision = buildAcceptRequestPatch(target, actorUser, now);
+      if (!decision.ok) {
+        return { ok: false, error: decision.error };
+      }
+
+      const patch = decision.patch;
+      setRequests((prev) =>
+        prev.map((r) =>
+          r.requestId === requestId ? { ...r, ...patch, updatedAtMs: now } : r
+        )
+      );
+
+      const fbUser = auth.currentUser;
+      if (isVerifiedFirebaseUser(fbUser) && fbUser) {
+        const sanitizedPatch: Record<string, unknown> = {
+          status: 'assigned',
+          acceptedByUid: actorUser.uid.slice(0, 128),
+          acceptedByName: actorUser.fullName.slice(0, 100),
+          acceptedByRole: actorUser.role.slice(0, 32),
+          acceptedAtMs: now,
+          updatedAt: serverTimestamp(),
+        };
+        if (patch.assignedPartnerId !== undefined) {
+          sanitizedPatch.assignedPartnerId = patch.assignedPartnerId.slice(0, 128);
+          sanitizedPatch.assignedPartnerName = (patch.assignedPartnerName || '').slice(0, 100);
+          sanitizedPatch.assignedPartnerRole = (patch.assignedPartnerRole || '').slice(0, 32);
+        }
+        if (patch.assignedDoctorId !== undefined) {
+          sanitizedPatch.assignedDoctorId = patch.assignedDoctorId.slice(0, 128);
+          sanitizedPatch.assignedDoctorName = (patch.assignedDoctorName || '').slice(0, 100);
+        }
+        try {
+          await updateDoc(doc(db, 'serviceRequests', requestId), sanitizedPatch);
+        } catch {
+          // Seeded local-only records may not exist in Firestore yet
+        }
+      }
+
+      void sendWhatsAppNotificationApi(
+        {
+          eventType: 'request_status_changed',
+          toPhone: target.customerPhone,
+          requestId: target.requestId,
+          serviceLabel: getServiceLabel(target.serviceType),
+          status: 'assigned',
+          partnerName: patch.assignedPartnerName ?? target.assignedPartnerName,
+          doctorName: patch.assignedDoctorName ?? target.assignedDoctorName,
+        },
+        whatsappSessionToken
+      );
+
+      return { ok: true };
+    },
+    [requests, whatsappSessionToken]
   );
 
   const handleUpdateRequest = useCallback(
-    async (requestId: string, patch: Partial<ServiceRequestRecord>) => {
+    async (
+      requestId: string,
+      patch: Partial<ServiceRequestRecord>,
+      actorOverride?: VardaanUser
+    ) => {
       const updatedAtMs = Date.now();
       const existing = requests.find((r) => r.requestId === requestId);
+      const actor =
+        actorOverride ||
+        (currentUserUid ? users.find((u) => u.uid === currentUserUid) : undefined);
+
+      let nextActivityLog = patch.activityLog;
+      if (!nextActivityLog && existing && actor) {
+        const nextStatus = patch.status || existing.status;
+        if (patch.status === 'cancelled') {
+          nextActivityLog = appendStatusFootprint(
+            existing,
+            actor,
+            'cancelled',
+            'cancelled',
+            `Request cancelled by ${actor.fullName}.`,
+            updatedAtMs
+          );
+        } else if (
+          patch.assignedPartnerId !== undefined ||
+          patch.assignedDoctorId !== undefined
+        ) {
+          const assignedLabel =
+            patch.assignedDoctorName || patch.assignedPartnerName || 'Unassigned';
+          nextActivityLog = appendStatusFootprint(
+            existing,
+            actor,
+            nextStatus,
+            'assigned_by_admin',
+            `Admin updated assignment to ${assignedLabel}.`,
+            updatedAtMs
+          );
+        } else if (patch.status && patch.status !== existing.status) {
+          nextActivityLog = appendStatusFootprint(
+            existing,
+            actor,
+            patch.status,
+            'status_updated',
+            `Status updated to ${patch.status.replace('_', ' ')} by ${actor.fullName}.`,
+            updatedAtMs
+          );
+        }
+      }
 
       setRequests((prev) =>
         prev.map((r) =>
-          r.requestId === requestId ? { ...r, ...patch, updatedAtMs } : r
+          r.requestId === requestId
+            ? {
+                ...r,
+                ...patch,
+                ...(nextActivityLog ? { activityLog: nextActivityLog } : {}),
+                updatedAtMs,
+              }
+            : r
         )
       );
 
@@ -899,7 +1279,7 @@ function VardaanHealthApp() {
         );
       }
     },
-    [requests, whatsappSessionToken]
+    [currentUserUid, requests, users, whatsappSessionToken]
   );
 
   const handleCreateSettlement = useCallback(
@@ -1035,6 +1415,7 @@ function VardaanHealthApp() {
             initialService={selectedService}
             initialMapLocation={draftMapLocation}
             currentUser={currentUser}
+            users={users}
             onCreateRequest={handleCreateRequest}
             onCreateSettlement={handleCreateSettlement}
             onGoToPortal={() => handleOpenPortal('customer')}
@@ -1050,12 +1431,10 @@ function VardaanHealthApp() {
               settlements={settlements}
               nowMs={nowMs}
               sessionToken={whatsappSessionToken}
-              onSignOut={() => {
-                setCurrentUserUid(null);
-                setWhatsappSessionToken(null);
-              }}
+              onSignOut={handleSignOut}
               onBookNew={() => navigate('book')}
               onUpdatePartnerStatus={handleUpdatePartnerStatus}
+              onAcceptRequest={(reqId) => handleAcceptRequest(reqId, currentUser)}
               onUpdateRequest={handleUpdateRequest}
               onCreateSettlement={handleCreateSettlement}
               onUpdateSettlementStatus={handleUpdateSettlementStatus}
@@ -1078,7 +1457,25 @@ function VardaanHealthApp() {
         )}
       </main>
 
-      <VardaanFooter onNavigate={navigate} />
+      <VardaanFooter
+        onNavigate={navigate}
+        onOpenPrivacy={() => setPrivacyModalOpen(true)}
+      />
+
+      <MobileBottomNav activeView={activeView} onNavigate={navigate} />
+      <OfflineIndicator />
+      <PrivacyPolicyModal
+        open={privacyModalOpen}
+        onClose={() => {
+          setPrivacyModalOpen(false);
+          if (
+            window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase() ===
+            'privacy'
+          ) {
+            window.history.replaceState(null, '', '/');
+          }
+        }}
+      />
     </div>
   );
 }

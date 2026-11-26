@@ -3,11 +3,14 @@ export interface WhatsAppNotifyPayload {
     | 'booking_created'
     | 'partner_registered'
     | 'partner_status_changed'
-    | 'request_status_changed';
+    | 'request_status_changed'
+    | 'request_broadcast_partner';
   toPhone: string;
+  toPhones?: string[];
   requestId?: string;
   customerName?: string;
   serviceLabel?: string;
+  departmentLabel?: string;
   address?: string;
   pincode?: string;
   partnerName?: string;
@@ -32,6 +35,7 @@ export async function sendWhatsAppNotificationApi(
     }
     const res = await fetch('/api/whatsapp/notify', {
       method: 'POST',
+      credentials: 'include',
       headers,
       body: JSON.stringify(payload),
     });

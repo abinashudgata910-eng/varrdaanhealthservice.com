@@ -28,8 +28,8 @@ const PORTAL_CARDS: {
   {
     role: 'doctor',
     title: 'Doctor Portal',
-    requirements: 'Strong Password · Medical Reg. No. · Certificate Photo · Admin Approval',
-    capabilities: 'Approve clinical home protocols, oversee Home ICU patients, and manage assigned home visits.',
+    requirements: 'Strong Password · Medical Reg. No. · Department · Certificate · Admin Approval',
+    capabilities: 'Receive instant departmental consultation alerts (Gynecology, Diabetology/Endocrinology, Cardiology & more) and manage accepted patients.',
   },
   {
     role: 'health_partner',
@@ -136,22 +136,23 @@ export function VardaanHome({
         </div>
       </section>
 
-      {/* Section 2: 4 Core 1-Hour Healthcare Services */}
+      {/* Section 2: 5 Core 1-Hour Healthcare Services */}
       <section className="mx-auto max-w-[1200px] px-4 py-16 sm:px-6 lg:px-8">
         <div className="max-w-2xl">
           <p className="text-xs font-semibold text-[#0F766E]">
             All Services Fulfilled Within 1 Hour of Request Generation
           </p>
           <h2 className="mt-1 text-3xl font-bold tracking-tight text-slate-950">
-            Four Essential Home Healthcare Services
+            Five Essential 1-Hour Home Healthcare Services
           </h2>
           <p className="mt-2 text-sm text-slate-600">
-            Every booking starts a live 60-minute dispatch timer tracked across our
-            Admin command desk, assigned doctors, health partners, and delivery riders.
+            Every booking broadcasts instantly to all verified delivery partners, health
+            partners, or departmental doctors and locks exclusively to the first responder
+            while Admin tracks the full lifecycle.
           </p>
         </div>
 
-        <div className="mt-9 grid gap-7 sm:grid-cols-2">
+        <div className="mt-9 grid gap-7 sm:grid-cols-2 lg:grid-cols-3">
           {SERVICE_CATALOG.map((service) => (
             <article
               key={service.id}

@@ -59,6 +59,20 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(uid)).data.role in ['health_partner', 'delivery_partner', 'doctor'];
     }
 
+    function isValidDepartment(dept) {
+      return dept in [
+        'general_medicine',
+        'gynecology',
+        'diabetology_endocrinology',
+        'cardiology',
+        'pediatrics',
+        'orthopedics',
+        'pulmonology_critical_care',
+        'dermatology',
+        'neurology'
+      ];
+    }
+
     // Validation Blueprint: UserProfile
     function isValidUserProfile(data) {
       return data.keys().hasAll([
@@ -83,6 +97,7 @@ service cloud.firestore {
           'registrationNumber',
           'drivingLicenseNumber',
           'specialization',
+          'department',
           'documentPhotoName',
           'documentPhotoDataUrl',
           'terminationReason',
@@ -99,6 +114,7 @@ service cloud.firestore {
         (!('registrationNumber' in data) || (data.registrationNumber is string && data.registrationNumber.size() <= 80)) &&
         (!('drivingLicenseNumber' in data) || (data.drivingLicenseNumber is string && data.drivingLicenseNumber.size() <= 80)) &&
         (!('specialization' in data) || (data.specialization is string && data.specialization.size() <= 100)) &&
+        (!('department' in data) || (data.department is string && isValidDepartment(data.department))) &&
         (!('documentPhotoName' in data) || (data.documentPhotoName is string && data.documentPhotoName.size() <= 160)) &&
         (!('documentPhotoDataUrl' in data) || (data.documentPhotoDataUrl is string && data.documentPhotoDataUrl.size() <= 180000)) &&
         (!('terminationReason' in data) || (data.terminationReason is string && data.terminationReason.size() <= 300)) &&
@@ -141,6 +157,7 @@ service cloud.firestore {
           'customerName',
           'customerPhone',
           'serviceType',
+          'doctorDepartment',
           'address',
           'pincode',
           'notes',
@@ -151,6 +168,10 @@ service cloud.firestore {
           'assignedPartnerRole',
           'assignedDoctorId',
           'assignedDoctorName',
+          'acceptedByUid',
+          'acceptedByName',
+          'acceptedByRole',
+          'acceptedAtMs',
           'slaMinutes',
           'createdAt',
           'updatedAt'
@@ -159,7 +180,8 @@ service cloud.firestore {
         isValidId(data.customerId) &&
         data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 100 &&
         data.customerPhone is string && data.customerPhone.size() == 10 && data.customerPhone.matches('^[6-9][0-9]{9}$') &&
-        data.serviceType in ['medicine_delivery', 'home_treatment', 'home_icu', 'sample_collection'] &&
+        data.serviceType in ['medicine_delivery', 'home_treatment', 'doctor_consultation', 'home_icu', 'sample_collection'] &&
+        (!('doctorDepartment' in data) || (data.doctorDepartment is string && isValidDepartment(data.doctorDepartment))) &&
         data.address is string && data.address.size() >= 8 && data.address.size() <= 300 &&
         data.pincode is string && data.pincode.size() == 6 && data.pincode.matches('^[1-9][0-9]{5}$') &&
         (!('notes' in data) || (data.notes is string && data.notes.size() <= 600)) &&
@@ -170,6 +192,10 @@ service cloud.firestore {
         (!('assignedPartnerRole' in data) || (data.assignedPartnerRole is string && data.assignedPartnerRole.size() <= 32)) &&
         (!('assignedDoctorId' in data) || (data.assignedDoctorId is string && data.assignedDoctorId.size() <= 128)) &&
         (!('assignedDoctorName' in data) || (data.assignedDoctorName is string && data.assignedDoctorName.size() <= 100)) &&
+        (!('acceptedByUid' in data) || (data.acceptedByUid is string && data.acceptedByUid.size() <= 128)) &&
+        (!('acceptedByName' in data) || (data.acceptedByName is string && data.acceptedByName.size() <= 100)) &&
+        (!('acceptedByRole' in data) || (data.acceptedByRole is string && data.acceptedByRole.size() <= 32)) &&
+        (!('acceptedAtMs' in data) || (data.acceptedAtMs is number && data.acceptedAtMs >= 0)) &&
         data.slaMinutes is number && data.slaMinutes == 60 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -282,6 +308,7 @@ service cloud.firestore {
               'phone',
               'phoneVerified',
               'specialization',
+              'department',
               'updatedAt'
             ])
           )
@@ -291,19 +318,32 @@ service cloud.firestore {
     }
 
     // Collection: /serviceRequests/{requestId} (1-Hour Healthcare Requests)
+    // Open broadcast visible to approved partners; once accepted, exclusively visible to acceptor, customer & Admin.
     match /serviceRequests/{requestId} {
       allow get: if isValidId(requestId) && isVerifiedUser() && (
         isAdmin() ||
         existing().customerId == request.auth.uid ||
         ('assignedPartnerId' in existing() && existing().assignedPartnerId == request.auth.uid) ||
-        ('assignedDoctorId' in existing() && existing().assignedDoctorId == request.auth.uid)
+        ('assignedDoctorId' in existing() && existing().assignedDoctorId == request.auth.uid) ||
+        (
+          existing().status == 'requested' &&
+          (!('assignedPartnerId' in existing()) || existing().assignedPartnerId == '') &&
+          (!('assignedDoctorId' in existing()) || existing().assignedDoctorId == '') &&
+          isApprovedPartner(request.auth.uid)
+        )
       );
 
       allow list: if isVerifiedUser() && (
         isBootstrappedAdmin() ||
         resource.data.customerId == request.auth.uid ||
         ('assignedPartnerId' in resource.data && resource.data.assignedPartnerId == request.auth.uid) ||
-        ('assignedDoctorId' in resource.data && resource.data.assignedDoctorId == request.auth.uid)
+        ('assignedDoctorId' in resource.data && resource.data.assignedDoctorId == request.auth.uid) ||
+        (
+          resource.data.status == 'requested' &&
+          (!('assignedPartnerId' in resource.data) || resource.data.assignedPartnerId == '') &&
+          (!('assignedDoctorId' in resource.data) || resource.data.assignedDoctorId == '') &&
+          isApprovedPartner(request.auth.uid)
+        )
       );
 
       allow create: if isVerifiedUser() &&
@@ -330,6 +370,32 @@ service cloud.firestore {
             existing().status == 'requested' &&
             incoming().status == 'cancelled' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            // Exclusive first-to-accept atomic lock by an approved partner or doctor
+            existing().status == 'requested' &&
+            (!('assignedPartnerId' in existing()) || existing().assignedPartnerId == '') &&
+            (!('assignedDoctorId' in existing()) || existing().assignedDoctorId == '') &&
+            isApprovedPartner(request.auth.uid) &&
+            incoming().status == 'assigned' &&
+            incoming().acceptedByUid == request.auth.uid &&
+            (
+              incoming().assignedPartnerId == request.auth.uid ||
+              incoming().assignedDoctorId == request.auth.uid
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'assignedPartnerId',
+              'assignedPartnerName',
+              'assignedPartnerRole',
+              'assignedDoctorId',
+              'assignedDoctorName',
+              'acceptedByUid',
+              'acceptedByName',
+              'acceptedByRole',
+              'acceptedAtMs',
+              'updatedAt'
+            ])
           ) ||
           (
             !(existing().status in ['completed', 'cancelled']) &&

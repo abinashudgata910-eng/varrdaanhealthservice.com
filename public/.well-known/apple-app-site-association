@@ -1,0 +1,14 @@
+{
+  "applinks": {
+    "apps": [],
+    "details": [
+      {
+        "appID": "REPLACE_WITH_APPLE_TEAM_ID.com.vardaanhealthservice.app",
+        "paths": ["/", "/book", "/portal", "/contact", "/privacy"]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": ["REPLACE_WITH_APPLE_TEAM_ID.com.vardaanhealthservice.app"]
+  }
+}

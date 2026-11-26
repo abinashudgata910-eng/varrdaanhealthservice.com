@@ -174,3 +174,102 @@ test('user password registration, brute-force lockout, and password rotation wor
   );
   assert.equal(newLogin.ok, true);
 });
+
+test('forgot password generates strong temp password, commits ONLY on WhatsApp delivery success, and enforces cooldown', async () => {
+  const { generateStrongTemporaryPassword } = await import('./passwordAuthService.ts');
+  const sampleTemp = generateStrongTemporaryPassword('9437005566');
+  assert.equal(evaluatePasswordStrength(sampleTemp, '9437005566').isValid, true);
+
+  const authMgr = createPasswordAuthManager(() => ({}));
+  const t0 = 1_750_000_000_000;
+
+  // Register account first
+  const reg = await authMgr.registerUserPassword('customer', '9437005566', 'InitialSafe#2026');
+  assert.equal(reg.ok, true);
+
+  // If WhatsApp delivery FAILS, old password must stay intact
+  const failedDelivery = await authMgr.resetPasswordWithWhatsAppDelivery(
+    'customer',
+    '9437005566',
+    async () => ({ ok: false, error: 'Upstream WhatsApp API unavailable' }),
+    t0
+  );
+  assert.equal(failedDelivery.ok, false);
+  const oldStillWorks = await authMgr.authenticateWithPassword(
+    'customer',
+    '9437005566',
+    'InitialSafe#2026',
+    t0 + 1000
+  );
+  assert.equal(oldStillWorks.ok, true);
+
+  // If WhatsApp delivery SUCCEEDS, delivered password activates immediately and old stops working
+  let deliveredTemp = '';
+  const okDelivery = await authMgr.resetPasswordWithWhatsAppDelivery(
+    'customer',
+    '9437005566',
+    async (tempPassword) => {
+      deliveredTemp = tempPassword;
+      return { ok: true, messageId: 'wamid.reset123' };
+    },
+    t0 + 2000
+  );
+  assert.equal(okDelivery.ok, true);
+  assert.ok(deliveredTemp.length >= 12);
+  assert.equal(evaluatePasswordStrength(deliveredTemp, '9437005566').isValid, true);
+
+  const oldBlocked = await authMgr.authenticateWithPassword(
+    'customer',
+    '9437005566',
+    'InitialSafe#2026',
+    t0 + 3000
+  );
+  assert.equal(oldBlocked.ok, false);
+
+  const tempWorks = await authMgr.authenticateWithPassword(
+    'customer',
+    '9437005566',
+    deliveredTemp,
+    t0 + 4000
+  );
+  assert.equal(tempWorks.ok, true);
+
+  // Immediate repeat request hits 60s cooldown
+  const cooldownHit = await authMgr.resetPasswordWithWhatsAppDelivery(
+    'customer',
+    '9437005566',
+    async () => ({ ok: true }),
+    t0 + 10_000
+  );
+  assert.equal(cooldownHit.ok, false);
+  if (!cooldownHit.ok) {
+    assert.equal(cooldownHit.status, 429);
+  }
+});
+
+test('persisted salted hash store survives server restart without storing plaintext passwords', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vardaan-auth-test-'));
+  const storePath = path.join(tmpDir, 'hashes.json');
+
+  try {
+    const mgr1 = createPasswordAuthManager(() => ({}), { hashStorePath: storePath });
+    const reg = await mgr1.registerUserPassword('doctor', '9437188011', 'GynecDoc#2026');
+    assert.equal(reg.ok, true);
+
+    // Ensure plaintext password is never written to disk
+    const rawDisk = fs.readFileSync(storePath, 'utf8');
+    assert.equal(rawDisk.includes('GynecDoc#2026'), false);
+    assert.equal(rawDisk.includes('scrypt$'), true);
+
+    // Second instance simulates server restart and authenticates existing user
+    const mgr2 = createPasswordAuthManager(() => ({}), { hashStorePath: storePath });
+    const login = await mgr2.authenticateWithPassword('doctor', '9437188011', 'GynecDoc#2026');
+    assert.equal(login.ok, true);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

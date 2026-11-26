@@ -6,8 +6,10 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Lock,
   LogOut,
   Plus,
+  Radio,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
@@ -20,6 +22,14 @@ import {
   VardaanUser,
 } from '../../types/vardaan';
 import { changePasswordApi } from '../../utils/authClient';
+import {
+  canUserAcceptRequest,
+  getDepartmentShortLabel,
+  inferDoctorDepartment,
+  isRequestClaimedByUser,
+  isRequestOpenForBroadcast,
+  isRequestVisibleToUser,
+} from '../../utils/dispatchRouting';
 import { evaluatePasswordStrength } from '../../utils/passwordStrength';
 import {
   canPartnerAccessJobs,
@@ -46,6 +56,9 @@ interface RoleWorkspaceProps {
     status: ApprovalStatus,
     reason?: string
   ) => Promise<void>;
+  onAcceptRequest: (
+    requestId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onUpdateRequest: (
     requestId: string,
     patch: Partial<ServiceRequestRecord>
@@ -70,6 +83,7 @@ export function RoleWorkspace({
   onSignOut,
   onBookNew,
   onUpdatePartnerStatus,
+  onAcceptRequest,
   onUpdateRequest,
   onCreateSettlement,
   onUpdateSettlementStatus,
@@ -83,6 +97,11 @@ export function RoleWorkspace({
   const [pwdBusy, setPwdBusy] = useState(false);
   const [pwdError, setPwdError] = useState('');
   const [pwdSuccess, setPwdSuccess] = useState('');
+  const [acceptFeedback, setAcceptFeedback] = useState<{
+    type: 'ok' | 'err';
+    message: string;
+  } | null>(null);
+
   // Always read the latest user status from state so Admin approval or termination takes effect instantaneously!
   const liveUser =
     users.find((u) => u.uid === currentUser.uid) || currentUser;
@@ -92,40 +111,45 @@ export function RoleWorkspace({
     liveUser.approvalStatus === 'rejected';
   const isPending = liveUser.approvalStatus === 'pending';
 
-  const visibleRequests =
-    liveUser.role === 'customer'
-      ? requests.filter(
-          (r) =>
-            r.customerId === liveUser.uid || r.customerPhone === liveUser.phone
-        )
-      : liveUser.role === 'doctor'
-        ? requests.filter(
-            (r) =>
-              r.assignedDoctorId === liveUser.uid ||
-              r.serviceType === 'home_icu' ||
-              r.serviceType === 'home_treatment'
-          )
-        : liveUser.role === 'health_partner'
-          ? requests.filter(
-              (r) =>
-                r.assignedPartnerId === liveUser.uid ||
-                (r.assignedPartnerId === '' &&
-                  (r.serviceType === 'home_treatment' ||
-                    r.serviceType === 'home_icu' ||
-                    r.serviceType === 'sample_collection'))
-            )
-          : requests.filter(
-              (r) =>
-                r.assignedPartnerId === liveUser.uid ||
-                (r.assignedPartnerId === '' &&
-                  r.serviceType === 'medicine_delivery')
-            );
+  // Strict broadcast + exclusive first-to-accept visibility filter:
+  // Once ANY other partner/doctor accepts a request, neither the request nor its footprints appear here.
+  const visibleRequests = requests.filter((req) =>
+    isRequestVisibleToUser(req, liveUser)
+  );
+
+  const openBroadcastRequests =
+    liveUser.role === 'customer' || liveUser.role === 'admin'
+      ? []
+      : visibleRequests.filter((req) => isRequestOpenForBroadcast(req));
+
+  const myAcceptedRequests =
+    liveUser.role === 'customer' || liveUser.role === 'admin'
+      ? visibleRequests
+      : visibleRequests.filter((req) => isRequestClaimedByUser(req, liveUser));
 
   const nextStatusFor = (status: RequestStatus): RequestStatus | null => {
     if (status === 'requested' || status === 'assigned') return 'en_route';
     if (status === 'en_route') return 'in_progress';
     if (status === 'in_progress') return 'completed';
     return null;
+  };
+
+  const handleAcceptClick = async (requestId: string) => {
+    setAcceptFeedback(null);
+    const res = await onAcceptRequest(requestId);
+    if (!res.ok) {
+      setAcceptFeedback({
+        type: 'err',
+        message:
+          res.error ||
+          'This request was already accepted by another partner and is no longer available.',
+      });
+    } else {
+      setAcceptFeedback({
+        type: 'ok',
+        message: `Request ${requestId} is now locked exclusively to you. It has been hidden from all other partners.`,
+      });
+    }
   };
 
   return (
@@ -135,8 +159,16 @@ export function RoleWorkspace({
         <div>
           <div className="flex flex-wrap items-center gap-2 text-xs font-semibold">
             <span className="text-[#0F766E]">{ROLE_LABELS[liveUser.role]} Workspace</span>
+            {liveUser.role === 'doctor' && (
+              <>
+                <span aria-hidden="true">&middot;</span>
+                <span className="text-slate-800">
+                  Dept: {getDepartmentShortLabel(inferDoctorDepartment(liveUser))}
+                </span>
+              </>
+            )}
             <span aria-hidden="true">&middot;</span>
-            <span className="font-mono text-slate-600">+91 {liveUser.phone} (Secured)</span>
+            <span className="font-mono text-slate-600">+91 {liveUser.phone} (Active on Device)</span>
             {liveUser.registrationNumber && (
               <>
                 <span aria-hidden="true">&middot;</span>
@@ -157,6 +189,9 @@ export function RoleWorkspace({
           <h1 className="mt-1 text-2xl font-bold text-slate-950 sm:text-3xl">
             {liveUser.fullName}
           </h1>
+          <p className="mt-1 text-xs text-slate-500">
+            Signed in persistently on this device until you click Sign Out.
+          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -191,7 +226,7 @@ export function RoleWorkspace({
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:border-slate-900 cursor-pointer"
           >
             <LogOut className="h-4 w-4" aria-hidden="true" />
-            <span>Switch Role / Sign Out</span>
+            <span>Sign Out</span>
           </button>
         </div>
       </div>
@@ -425,145 +460,269 @@ export function RoleWorkspace({
 
       {/* Approved Customer / Doctor / Health Partner / Delivery Partner Operational View */}
       {liveUser.role !== 'admin' && canPartnerAccessJobs(liveUser) && (
-        <div className="mt-8 space-y-5">
+        <div className="mt-8 space-y-6">
           {liveUser.role !== 'customer' && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs font-semibold text-emerald-900">
               <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
               <span>
-                Admin Verified &amp; Active {ROLE_LABELS[liveUser.role]} &middot; Maintain
-                60-minute SLA on all assigned home visits.
+                Admin Verified &amp; Active {ROLE_LABELS[liveUser.role]}
+                {liveUser.role === 'doctor'
+                  ? ` (${getDepartmentShortLabel(inferDoctorDepartment(liveUser))})`
+                  : ''}{' '}
+                &middot; Open requests broadcast to all matching partners and lock exclusively to the first responder.
               </span>
             </div>
           )}
 
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-slate-950">
-              {liveUser.role === 'customer'
-                ? `Your 1-Hour Care Requests (${visibleRequests.length})`
-                : `Active 1-Hour Queue (${visibleRequests.length})`}
-            </h2>
-          </div>
+          {acceptFeedback && (
+            <div
+              role={acceptFeedback.type === 'err' ? 'alert' : 'status'}
+              className={`rounded-xl border px-4 py-3 text-xs font-semibold ${
+                acceptFeedback.type === 'ok'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {acceptFeedback.message}
+            </div>
+          )}
 
-          {visibleRequests.length === 0 ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
-              <Clock className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
-              <p className="mt-3 text-base font-bold text-slate-900">
-                No active requests right now
-              </p>
-              <p className="mt-1 text-sm text-slate-600">
-                {liveUser.role === 'customer'
-                  ? 'Book medicine delivery, home treatment, Home ICU, or lab sample collection and track arrival within 60 minutes.'
-                  : 'New customer requests assigned to your roster will appear here immediately.'}
-              </p>
-              {liveUser.role === 'customer' && (
-                <button
-                  type="button"
-                  onClick={onBookNew}
-                  className="mt-5 inline-flex min-h-[44px] items-center rounded-lg bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
-                >
-                  Request 1-Hour Care
-                </button>
+          {/* SECTION 1 (Partners & Doctors): Open Broadcast Requests */}
+          {liveUser.role !== 'customer' && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <Radio className="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
+                <h2 className="text-lg font-bold text-slate-950">
+                  Open Broadcast Queue — Accept First ({openBroadcastRequests.length})
+                </h2>
+              </div>
+
+              {openBroadcastRequests.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-600">
+                  No unclaimed{' '}
+                  {liveUser.role === 'doctor'
+                    ? `${getDepartmentShortLabel(inferDoctorDepartment(liveUser))} consultation`
+                    : liveUser.role === 'delivery_partner'
+                      ? 'medicine delivery'
+                      : 'home treatment / ICU / lab'}{' '}
+                  requests right now. New customer requests will broadcast here instantly.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {openBroadcastRequests.map((req) => {
+                    const sla = computeSlaRemaining(req.createdAtMs, nowMs, req.status, 60);
+                    const eligibleToAccept = canUserAcceptRequest(req, liveUser);
+                    return (
+                      <article
+                        key={req.requestId}
+                        className="rounded-xl border border-teal-200 bg-teal-50/30 p-5"
+                      >
+                        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                              <span className="font-mono font-bold text-slate-900">
+                                {req.requestId}
+                              </span>
+                              <span aria-hidden="true">&middot;</span>
+                              <span className="font-semibold text-[#0F766E]">
+                                {getServiceLabel(req.serviceType)}
+                              </span>
+                              {req.doctorDepartment && (
+                                <>
+                                  <span aria-hidden="true">&middot;</span>
+                                  <span className="font-semibold text-slate-800">
+                                    {getDepartmentShortLabel(req.doctorDepartment)}
+                                  </span>
+                                </>
+                              )}
+                              <span aria-hidden="true">&middot;</span>
+                              <span className="font-semibold text-amber-800">
+                                OPEN BROADCAST
+                              </span>
+                              <span aria-hidden="true">&middot;</span>
+                              <span
+                                className={`font-mono font-semibold tabular-nums ${
+                                  sla.state === 'breached'
+                                    ? 'text-red-700'
+                                    : sla.state === 'urgent'
+                                      ? 'text-amber-700'
+                                      : 'text-emerald-700'
+                                }`}
+                              >
+                                {sla.formattedCountdown}
+                              </span>
+                            </div>
+
+                            <h3 className="text-base font-bold text-slate-950">
+                              {req.customerName} &middot; +91 {req.customerPhone}
+                            </h3>
+                            <p className="text-xs text-slate-600">
+                              {req.address} &ndash; {req.pincode}
+                            </p>
+                            {req.notes && (
+                              <p className="text-xs text-slate-700">Notes: {req.notes}</p>
+                            )}
+                            <p className="text-xs text-slate-500">
+                              Payment:{' '}
+                              <span className="font-semibold text-slate-700">
+                                {req.paymentMethod === 'online_upi'
+                                  ? 'Online UPI'
+                                  : 'Cash on Delivery (COD)'}
+                              </span>
+                            </p>
+                          </div>
+
+                          {eligibleToAccept && (
+                            <button
+                              type="button"
+                              onClick={() => void handleAcceptClick(req.requestId)}
+                              aria-label={`Accept 1-hour request ${req.requestId}`}
+                              className="min-h-[44px] shrink-0 rounded-lg bg-[#0F766E] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#115E59] cursor-pointer"
+                            >
+                              Accept 1-Hr Request
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
               )}
             </div>
-          ) : (
-            <div className="space-y-4">
-              {visibleRequests.map((req) => {
-                const sla = computeSlaRemaining(req.createdAtMs, nowMs, req.status, 60);
-                const nextStatus = nextStatusFor(req.status);
-                const isPartner = liveUser.role !== 'customer';
+          )}
 
-                return (
-                  <article
-                    key={req.requestId}
-                    className="rounded-xl border border-slate-200 bg-white p-5"
+          {/* SECTION 2: Customer's Requests OR Partner/Doctor's Exclusively Accepted Jobs */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-950">
+                {liveUser.role === 'customer'
+                  ? `Your 1-Hour Care Requests (${myAcceptedRequests.length})`
+                  : `My Exclusively Accepted Requests (${myAcceptedRequests.length})`}
+              </h2>
+            </div>
+
+            {myAcceptedRequests.length === 0 ? (
+              <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
+                <Clock className="mx-auto h-8 w-8 text-slate-300" aria-hidden="true" />
+                <p className="mt-3 text-base font-bold text-slate-900">
+                  {liveUser.role === 'customer'
+                    ? 'No active requests right now'
+                    : 'No accepted requests yet'}
+                </p>
+                <p className="mt-1 text-sm text-slate-600">
+                  {liveUser.role === 'customer'
+                    ? 'Book medicine delivery, home treatment, specialist doctor consultation, Home ICU, or lab sample collection and track arrival within 60 minutes.'
+                    : 'Accept an open broadcast request above to lock it exclusively to your queue and manage progress.'}
+                </p>
+                {liveUser.role === 'customer' && (
+                  <button
+                    type="button"
+                    onClick={onBookNew}
+                    className="mt-5 inline-flex min-h-[44px] items-center rounded-lg bg-[#0F766E] px-5 py-2.5 text-sm font-semibold text-white cursor-pointer"
                   >
-                    <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
-                      <div className="space-y-1.5">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono font-bold text-slate-900">
-                            {req.requestId}
-                          </span>
-                          <span aria-hidden="true">&middot;</span>
-                          <span className="font-semibold text-[#0F766E]">
-                            {getServiceLabel(req.serviceType)}
-                          </span>
-                          <span aria-hidden="true">&middot;</span>
-                          <span className="font-semibold uppercase text-slate-700">
-                            {req.status.replace('_', ' ')}
-                          </span>
-                          <span aria-hidden="true">&middot;</span>
-                          <span
-                            className={`font-mono font-semibold tabular-nums ${
-                              sla.state === 'breached'
-                                ? 'text-red-700'
-                                : sla.state === 'urgent'
-                                  ? 'text-amber-700'
-                                  : sla.state === 'completed'
-                                    ? 'text-slate-500'
-                                    : 'text-emerald-700'
-                            }`}
-                          >
-                            {sla.formattedCountdown}
-                          </span>
+                    Request 1-Hour Care
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {myAcceptedRequests.map((req) => {
+                  const sla = computeSlaRemaining(req.createdAtMs, nowMs, req.status, 60);
+                  const nextStatus = nextStatusFor(req.status);
+                  const isPartner = liveUser.role !== 'customer';
+
+                  return (
+                    <article
+                      key={req.requestId}
+                      className="rounded-xl border border-slate-200 bg-white p-5"
+                    >
+                      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+                        <div className="space-y-1.5">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-900">
+                              {req.requestId}
+                            </span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span className="font-semibold text-[#0F766E]">
+                              {getServiceLabel(req.serviceType)}
+                            </span>
+                            {req.doctorDepartment && (
+                              <>
+                                <span aria-hidden="true">&middot;</span>
+                                <span className="font-semibold text-slate-800">
+                                  {getDepartmentShortLabel(req.doctorDepartment)}
+                                </span>
+                              </>
+                            )}
+                            <span aria-hidden="true">&middot;</span>
+                            <span className="font-semibold uppercase text-slate-700">
+                              {req.status.replace('_', ' ')}
+                            </span>
+                            <span aria-hidden="true">&middot;</span>
+                            <span
+                              className={`font-mono font-semibold tabular-nums ${
+                                sla.state === 'breached'
+                                  ? 'text-red-700'
+                                  : sla.state === 'urgent'
+                                    ? 'text-amber-700'
+                                    : sla.state === 'completed'
+                                      ? 'text-slate-500'
+                                      : 'text-emerald-700'
+                              }`}
+                            >
+                              {sla.formattedCountdown}
+                            </span>
+                          </div>
+
+                          <h3 className="text-base font-bold text-slate-950">
+                            {req.customerName} &middot; +91 {req.customerPhone}
+                          </h3>
+                          <p className="text-xs text-slate-600">
+                            {req.address} &ndash; {req.pincode}
+                          </p>
+                          {req.notes && (
+                            <p className="text-xs text-slate-700">Notes: {req.notes}</p>
+                          )}
+                          <p className="text-xs text-slate-500">
+                            {req.assignedPartnerName
+                              ? `Partner: ${req.assignedPartnerName}`
+                              : req.assignedDoctorName
+                                ? `Doctor: ${req.assignedDoctorName}`
+                                : 'Broadcasted — awaiting first specialist acceptance'}
+                            {req.assignedPartnerName && req.assignedDoctorName
+                              ? ` · Doctor: ${req.assignedDoctorName}`
+                              : ''}
+                            {' · Payment: '}
+                            <span className="font-semibold text-slate-700">
+                              {req.paymentMethod === 'online_upi'
+                                ? 'Online UPI'
+                                : 'Cash on Delivery (COD)'}
+                            </span>
+                          </p>
+                          {isPartner && (
+                            <p className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-800">
+                              <Lock className="h-3 w-3" aria-hidden="true" />
+                              <span>
+                                Exclusively locked to you — hidden from all other partners
+                              </span>
+                            </p>
+                          )}
                         </div>
 
-                        <h3 className="text-base font-bold text-slate-950">
-                          {req.customerName} &middot; +91 {req.customerPhone}
-                        </h3>
-                        <p className="text-xs text-slate-600">
-                          {req.address} &ndash; {req.pincode}
-                        </p>
-                        {req.notes && (
-                          <p className="text-xs text-slate-700">Notes: {req.notes}</p>
-                        )}
-                        <p className="text-xs text-slate-500">
-                          Partner: {req.assignedPartnerName || 'Assigning within minutes'}
-                          {req.assignedDoctorName
-                            ? ` · Doctor: ${req.assignedDoctorName}`
-                            : ''}
-                          {' · Payment: '}
-                          <span className="font-semibold text-slate-700">
-                            {req.paymentMethod === 'online_upi'
-                              ? 'Online UPI'
-                              : 'Cash on Delivery (COD)'}
-                          </span>
-                        </p>
-                      </div>
+                        <div className="flex flex-wrap gap-2">
+                          {liveUser.role === 'customer' && req.status === 'requested' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void onUpdateRequest(req.requestId, { status: 'cancelled' })
+                              }
+                              className="min-h-[42px] rounded-lg border border-red-200 px-3.5 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
+                            >
+                              Cancel Request
+                            </button>
+                          )}
 
-                      <div className="flex flex-wrap gap-2">
-                        {liveUser.role === 'customer' && req.status === 'requested' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onUpdateRequest(req.requestId, { status: 'cancelled' })
-                            }
-                            className="min-h-[42px] rounded-lg border border-red-200 px-3.5 text-xs font-semibold text-red-700 hover:bg-red-50 cursor-pointer"
-                          >
-                            Cancel Request
-                          </button>
-                        )}
-
-                        {isPartner && req.assignedPartnerId === '' && liveUser.role !== 'doctor' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void onUpdateRequest(req.requestId, {
-                                assignedPartnerId: liveUser.uid,
-                                assignedPartnerName: liveUser.fullName,
-                                assignedPartnerRole: liveUser.role,
-                                status: 'assigned',
-                              })
-                            }
-                            className="min-h-[42px] rounded-lg bg-[#0F766E] px-4 text-xs font-semibold text-white hover:bg-[#115E59] cursor-pointer"
-                          >
-                            Accept 1-Hr Job
-                          </button>
-                        )}
-
-                        {isPartner &&
-                          nextStatus &&
-                          (req.assignedPartnerId === liveUser.uid ||
-                            req.assignedDoctorId === liveUser.uid) && (
+                          {isPartner && nextStatus && isRequestClaimedByUser(req, liveUser) && (
                             <button
                               type="button"
                               onClick={() =>
@@ -576,13 +735,44 @@ export function RoleWorkspace({
                               Mark {nextStatus.replace('_', ' ')}
                             </button>
                           )}
+                        </div>
                       </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-          )}
+
+                      {/* Request Activity Footprints (visible only to Customer, Accepting Partner, and Admin) */}
+                      {Array.isArray(req.activityLog) && req.activityLog.length > 0 && (
+                        <div className="mt-4 border-t border-slate-100 pt-3">
+                          <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                            Process Footprints ({req.activityLog.length})
+                          </p>
+                          <ol className="mt-1.5 space-y-1 text-xs text-slate-600">
+                            {req.activityLog.map((step, idx) => (
+                              <li
+                                key={`${req.requestId}-fp-${idx}`}
+                                className="flex flex-wrap items-baseline gap-x-2"
+                              >
+                                <span className="font-mono text-[11px] text-slate-400">
+                                  {new Date(step.timestampMs).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                                <span className="font-semibold text-slate-800">
+                                  {step.status.replace('_', ' ').toUpperCase()}
+                                </span>
+                                <span>
+                                  {step.note || `${step.actorName} (${ROLE_LABELS[step.actorRole]})`}
+                                </span>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+                      )}
+                    </article>
+                  );
+                })}
+              </div>
+            )}
+          </div>
 
           {/* Customer Online UPI QR Payment OR Health/Delivery Partner COD Settlement QR */}
           {liveUser.role === 'customer' && (

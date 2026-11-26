@@ -17,9 +17,28 @@ export interface PasswordAuthResponse {
   error?: string;
 }
 
+export interface ActiveSessionResponse {
+  authenticated: boolean;
+  phone?: string;
+  role?: UserRole;
+  sessionToken?: string;
+}
+
+export interface ForgotPasswordWhatsAppResponse {
+  ok: boolean;
+  configured?: boolean;
+  deliveredViaWhatsApp?: boolean;
+  provider?: 'meta' | 'twilio';
+  maskedPhone?: string;
+  adminWhatsAppPhone?: string;
+  retryAfterSec?: number;
+  message?: string;
+  error?: string;
+}
+
 export async function fetchAuthStatusApi(): Promise<AuthStatusResponse | null> {
   try {
-    const res = await fetch('/api/auth/status');
+    const res = await fetch('/api/auth/status', { credentials: 'include' });
     if (!res.ok) return null;
     const data = (await res.json()) as Partial<AuthStatusResponse>;
     return {
@@ -33,12 +52,41 @@ export async function fetchAuthStatusApi(): Promise<AuthStatusResponse | null> {
   }
 }
 
+export async function fetchActiveSessionApi(): Promise<ActiveSessionResponse | null> {
+  try {
+    const res = await fetch('/api/auth/session', { credentials: 'include' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as Partial<ActiveSessionResponse>;
+    return {
+      authenticated: Boolean(data.authenticated),
+      phone: data.phone,
+      role: data.role,
+      sessionToken: data.sessionToken,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function logoutSessionApi(): Promise<boolean> {
+  try {
+    const res = await fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function claimAdminPasswordApi(
   phone: string,
   password: string
 ): Promise<PasswordAuthResponse> {
   const res = await fetch('/api/auth/admin/claim', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phone, password }),
   });
@@ -60,6 +108,7 @@ export async function registerPasswordApi(
 ): Promise<PasswordAuthResponse> {
   const res = await fetch('/api/auth/register', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ role, phone, password }),
   });
@@ -81,6 +130,7 @@ export async function loginWithPasswordApi(
 ): Promise<PasswordAuthResponse> {
   const res = await fetch('/api/auth/login', {
     method: 'POST',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ role, phone, password }),
   });
@@ -96,17 +146,45 @@ export async function loginWithPasswordApi(
   };
 }
 
+export async function forgotPasswordWhatsAppApi(
+  role: UserRole,
+  phone: string
+): Promise<ForgotPasswordWhatsAppResponse> {
+  const res = await fetch('/api/auth/forgot-password', {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role, phone }),
+  });
+  const data = (await res.json()) as Partial<ForgotPasswordWhatsAppResponse>;
+  return {
+    ok: Boolean(res.ok && data.ok),
+    configured: data.configured,
+    deliveredViaWhatsApp: Boolean(data.deliveredViaWhatsApp),
+    provider: data.provider,
+    maskedPhone: data.maskedPhone,
+    adminWhatsAppPhone: data.adminWhatsAppPhone,
+    retryAfterSec: data.retryAfterSec,
+    message: data.message,
+    error: data.error,
+  };
+}
+
 export async function changePasswordApi(
   currentPassword: string,
   newPassword: string,
   sessionToken: string
 ): Promise<{ ok: boolean; error?: string }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (sessionToken) {
+    headers.Authorization = `Bearer ${sessionToken}`;
+  }
   const res = await fetch('/api/auth/change-password', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${sessionToken}`,
-    },
+    credentials: 'include',
+    headers,
     body: JSON.stringify({ currentPassword, newPassword }),
   });
   const data = (await res.json()) as { ok?: boolean; error?: string };

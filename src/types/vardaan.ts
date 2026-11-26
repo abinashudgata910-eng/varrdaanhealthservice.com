@@ -10,8 +10,20 @@ export type ApprovalStatus = 'approved' | 'pending' | 'rejected' | 'terminated';
 export type ServiceType =
   | 'medicine_delivery'
   | 'home_treatment'
+  | 'doctor_consultation'
   | 'home_icu'
   | 'sample_collection';
+
+export type DoctorDepartment =
+  | 'general_medicine'
+  | 'gynecology'
+  | 'diabetology_endocrinology'
+  | 'cardiology'
+  | 'pediatrics'
+  | 'orthopedics'
+  | 'pulmonology_critical_care'
+  | 'dermatology'
+  | 'neurology';
 
 export type RequestStatus =
   | 'requested'
@@ -32,6 +44,16 @@ export interface WhatsAppLoginVerification {
   verifiedAtMs: number;
 }
 
+export interface RequestActivityFootprint {
+  timestampMs: number;
+  actorUid: string;
+  actorName: string;
+  actorRole: UserRole;
+  action: 'created' | 'accepted' | 'assigned_by_admin' | 'status_updated' | 'cancelled';
+  status: RequestStatus;
+  note?: string;
+}
+
 export interface VardaanUser {
   uid: string;
   role: UserRole;
@@ -42,6 +64,7 @@ export interface VardaanUser {
   approvalStatus: ApprovalStatus;
   registrationNumber?: string;
   drivingLicenseNumber?: string;
+  department?: DoctorDepartment;
   specialization?: string;
   documentPhotoName?: string;
   documentPhotoDataUrl?: string;
@@ -62,6 +85,7 @@ export interface ServiceRequestRecord {
   customerName: string;
   customerPhone: string;
   serviceType: ServiceType;
+  doctorDepartment?: DoctorDepartment;
   address: string;
   pincode: string;
   latitude?: number;
@@ -75,6 +99,11 @@ export interface ServiceRequestRecord {
   assignedPartnerRole: string;
   assignedDoctorId: string;
   assignedDoctorName: string;
+  acceptedByUid?: string;
+  acceptedByName?: string;
+  acceptedByRole?: UserRole | '';
+  acceptedAtMs?: number;
+  activityLog?: RequestActivityFootprint[];
   slaMinutes: 60;
   createdAtMs: number;
   updatedAtMs: number;
@@ -109,6 +138,7 @@ export interface RegistrationPayload {
   email: string;
   registrationNumber: string;
   drivingLicenseNumber: string;
+  department?: DoctorDepartment | '';
   specialization: string;
   documentPhotoName: string;
   documentPhotoDataUrl: string;
@@ -116,6 +146,7 @@ export interface RegistrationPayload {
 
 export interface ServiceBookingPayload {
   serviceType: ServiceType;
+  doctorDepartment?: DoctorDepartment | '';
   customerName: string;
   customerPhone: string;
   address: string;

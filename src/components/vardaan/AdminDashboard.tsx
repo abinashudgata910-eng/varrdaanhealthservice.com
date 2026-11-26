@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Ban, Check, Eye, RotateCcw, X } from 'lucide-react';
+import { Ban, Check, Eye, Lock, Radio, RotateCcw, X } from 'lucide-react';
 import {
   ApprovalStatus,
   PaymentSettlementRecord,
@@ -9,6 +9,13 @@ import {
   UserRole,
   VardaanUser,
 } from '../../types/vardaan';
+import {
+  getDepartmentLabel,
+  getDepartmentShortLabel,
+  getEligibleBroadcastRecipients,
+  inferDoctorDepartment,
+  isRequestClaimed,
+} from '../../utils/dispatchRouting';
 import { computeSettlementStats, formatInr } from '../../utils/settlements';
 import {
   computeSlaRemaining,
@@ -282,6 +289,9 @@ export function AdminDashboard({
                       </h3>
                       <p className="text-xs text-slate-600">
                         Mobile: +91 {partner.phone}
+                        {partner.role === 'doctor'
+                          ? ` · Dept: ${getDepartmentShortLabel(inferDoctorDepartment(partner))}`
+                          : ''}
                         {partner.specialization ? ` · ${partner.specialization}` : ''}
                       </p>
                       {partner.terminationReason &&
@@ -417,6 +427,14 @@ export function AdminDashboard({
         <div className="space-y-4">
           {requests.map((req) => {
             const sla = computeSlaRemaining(req.createdAtMs, nowMs, req.status, 60);
+            const claimed = isRequestClaimed(req);
+            const eligibleBroadcastCount = getEligibleBroadcastRecipients(req, users).length;
+            const acceptedLabel =
+              req.acceptedByName ||
+              req.assignedDoctorName ||
+              req.assignedPartnerName ||
+              '';
+
             return (
               <article
                 key={req.requestId}
@@ -432,6 +450,14 @@ export function AdminDashboard({
                       <span className="font-semibold text-[#0F766E]">
                         {getServiceLabel(req.serviceType)}
                       </span>
+                      {req.doctorDepartment && (
+                        <>
+                          <span aria-hidden="true">&middot;</span>
+                          <span className="font-semibold text-slate-800">
+                            {getDepartmentLabel(req.doctorDepartment)}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">&middot;</span>
                       <span
                         className={`font-mono font-semibold tabular-nums ${
@@ -457,6 +483,36 @@ export function AdminDashboard({
                     {req.notes && (
                       <p className="text-xs text-slate-700">Notes: {req.notes}</p>
                     )}
+
+                    {/* Broadcast / Exclusive Acceptance Audit Line */}
+                    {claimed ? (
+                      <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+                        <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Locked exclusively to {acceptedLabel}
+                          {req.acceptedByRole ? ` (${ROLE_LABELS[req.acceptedByRole]})` : ''}
+                          {req.acceptedAtMs
+                            ? ` at ${new Date(req.acceptedAtMs).toLocaleTimeString([], {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}`
+                            : ''}{' '}
+                          &mdash; hidden from all other partners; Admin sees all footprints.
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-800">
+                        <Radio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Open Broadcast &mdash; visible to {eligibleBroadcastCount} approved{' '}
+                          {req.serviceType === 'medicine_delivery'
+                            ? 'Delivery Partner(s)'
+                            : req.serviceType === 'doctor_consultation'
+                              ? `${getDepartmentShortLabel(req.doctorDepartment)} Doctor(s)`
+                              : 'Health Partner(s)'}
+                        </span>
+                      </p>
+                    )}
                   </div>
 
                   {/* Assignment Controls (Only Approved Partners & Doctors) */}
@@ -479,6 +535,10 @@ export function AdminDashboard({
                             assignedPartnerId: chosen?.uid || '',
                             assignedPartnerName: chosen?.fullName || '',
                             assignedPartnerRole: chosen?.role || '',
+                            acceptedByUid: chosen?.uid || '',
+                            acceptedByName: chosen?.fullName || '',
+                            acceptedByRole: chosen?.role || undefined,
+                            acceptedAtMs: chosen ? Date.now() : undefined,
                             status:
                               chosen && req.status === 'requested'
                                 ? 'assigned'
@@ -501,7 +561,7 @@ export function AdminDashboard({
                         htmlFor={`assign-doc-${req.requestId}`}
                         className="block text-[11px] font-semibold text-slate-500"
                       >
-                        Supervising Doctor
+                        Assigned Doctor
                       </label>
                       <select
                         id={`assign-doc-${req.requestId}`}
@@ -513,6 +573,14 @@ export function AdminDashboard({
                           void onAssignRequest(req.requestId, {
                             assignedDoctorId: chosen?.uid || '',
                             assignedDoctorName: chosen?.fullName || '',
+                            ...(req.serviceType === 'doctor_consultation'
+                              ? {
+                                  acceptedByUid: chosen?.uid || '',
+                                  acceptedByName: chosen?.fullName || '',
+                                  acceptedByRole: chosen ? ('doctor' as const) : undefined,
+                                  acceptedAtMs: chosen ? Date.now() : undefined,
+                                }
+                              : {}),
                             status:
                               chosen && req.status === 'requested'
                                 ? 'assigned'
@@ -524,7 +592,7 @@ export function AdminDashboard({
                         <option value="">Optional / None</option>
                         {approvedDoctors.map((d) => (
                           <option key={d.uid} value={d.uid}>
-                            {d.fullName}
+                            {d.fullName} ({getDepartmentShortLabel(inferDoctorDepartment(d))})
                           </option>
                         ))}
                       </select>
@@ -557,6 +625,39 @@ export function AdminDashboard({
                     </div>
                   </div>
                 </div>
+
+                {/* Admin Complete Process Audit Trail (All Footprints) */}
+                {Array.isArray(req.activityLog) && req.activityLog.length > 0 && (
+                  <div className="mt-4 rounded-lg border border-slate-100 bg-slate-50/80 p-3.5">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                      Admin Full Process Footprints ({req.activityLog.length})
+                    </p>
+                    <ol className="mt-2 space-y-1.5 text-xs text-slate-700">
+                      {req.activityLog.map((step, idx) => (
+                        <li
+                          key={`${req.requestId}-admin-fp-${idx}`}
+                          className="flex flex-wrap items-baseline gap-x-2"
+                        >
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {new Date(step.timestampMs).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                          <span className="font-semibold text-[#0F766E]">
+                            [{step.action.replace('_', ' ').toUpperCase()}]
+                          </span>
+                          <span className="font-semibold text-slate-900">
+                            {step.actorName} ({ROLE_LABELS[step.actorRole]})
+                          </span>
+                          {step.note && (
+                            <span className="text-slate-600">&mdash; {step.note}</span>
+                          )}
+                        </li>
+                      ))}
+                    </ol>
+                  </div>
+                )}
               </article>
             );
           })}

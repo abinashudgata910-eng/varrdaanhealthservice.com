@@ -48,6 +48,20 @@
           "type": "string",
           "maxLength": 100
         },
+        "department": {
+          "type": "string",
+          "enum": [
+            "general_medicine",
+            "gynecology",
+            "diabetology_endocrinology",
+            "cardiology",
+            "pediatrics",
+            "orthopedics",
+            "pulmonology_critical_care",
+            "dermatology",
+            "neurology"
+          ]
+        },
         "documentPhotoName": {
           "type": "string",
           "maxLength": 160
@@ -109,7 +123,21 @@
         },
         "serviceType": {
           "type": "string",
-          "enum": ["medicine_delivery", "home_treatment", "home_icu", "sample_collection"]
+          "enum": ["medicine_delivery", "home_treatment", "doctor_consultation", "home_icu", "sample_collection"]
+        },
+        "doctorDepartment": {
+          "type": "string",
+          "enum": [
+            "general_medicine",
+            "gynecology",
+            "diabetology_endocrinology",
+            "cardiology",
+            "pediatrics",
+            "orthopedics",
+            "pulmonology_critical_care",
+            "dermatology",
+            "neurology"
+          ]
         },
         "address": {
           "type": "string",
@@ -153,6 +181,21 @@
         "assignedDoctorName": {
           "type": "string",
           "maxLength": 100
+        },
+        "acceptedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "acceptedByName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "acceptedByRole": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "acceptedAtMs": {
+          "type": "number"
         },
         "slaMinutes": {
           "type": "number"

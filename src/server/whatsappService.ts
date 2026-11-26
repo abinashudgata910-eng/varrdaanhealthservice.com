@@ -64,6 +64,16 @@ export type WhatsAppNotificationEvent =
       status: string;
       partnerName?: string;
       doctorName?: string;
+    }
+  | {
+      eventType: 'request_broadcast_partner';
+      toPhone: string;
+      toPhones?: string[];
+      requestId: string;
+      serviceLabel: string;
+      departmentLabel?: string;
+      address: string;
+      pincode: string;
     };
 
 interface OtpRecord {
@@ -85,7 +95,8 @@ const RESEND_COOLDOWN_MS = 30 * 1000;
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const MAX_SENDS_PER_WINDOW = 5;
 const MAX_VERIFY_ATTEMPTS = 5;
-const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const SESSION_TTL_MS = SESSION_TTL_SECONDS * 1000;
 
 export function normalizeIndianPhone(raw: unknown): string | null {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -234,6 +245,15 @@ export function buildWhatsAppOtpMessageText(otpCode: string): string {
   return `Your Vardaan Health WhatsApp verification OTP is ${otpCode}. Valid for 5 minutes. Do not share this code with anyone.`;
 }
 
+export function buildForgotPasswordWhatsAppMessage(
+  roleLabel: string,
+  phone10: string,
+  temporaryPassword: string
+): string {
+  const cleanRole = sanitizeText(roleLabel, 40) || 'Account';
+  return `Vardaan Health Password Recovery (${cleanRole} - +91 ${phone10}): Your new temporary strong password is ${temporaryPassword} . Sign in on vardaanhealthservice.com and change it from your portal Security tab. Never share this password. Helpline: +91 98613 12048.`;
+}
+
 export function buildWhatsAppOtpPayload(
   phone10: string,
   otpCode: string,
@@ -331,6 +351,15 @@ export function buildWhatsAppNotificationText(
         .filter(Boolean)
         .join(' | ');
       return `Vardaan Health Update (${reqId}): Your 1-hour ${service} request is now ${status}.${staffNote ? ` ${staffNote}.` : ''} Helpline: +91 98613 12048.`;
+    }
+    case 'request_broadcast_partner': {
+      const reqId = sanitizeText(event.requestId, 24);
+      const service = sanitizeText(event.serviceLabel, 60);
+      const dept = sanitizeText(event.departmentLabel || '', 60);
+      const addr = sanitizeText(event.address, 160);
+      const pin = sanitizeText(event.pincode, 6);
+      const deptText = dept ? ` [${dept}]` : '';
+      return `Vardaan Health 1-Hr Dispatch Alert (${reqId}): New ${service}${deptText} request at ${addr} - ${pin}. Open your Vardaan Partner/Doctor Portal immediately to accept first. Once accepted, it locks exclusively to the accepting partner.`;
     }
   }
 }

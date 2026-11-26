@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'node:crypto';
 import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -6,14 +7,17 @@ import { fileURLToPath } from 'node:url';
 import {
   createPasswordAuthManager,
   normalizeAuthRole,
+  type AuthUserRole,
 } from './src/server/passwordAuthService.ts';
 import {
+  buildForgotPasswordWhatsAppMessage,
   buildWhatsAppNotificationText,
   createWhatsAppOtpManager,
   normalizeIndianPhone,
   readWhatsAppProviderStatus,
   resolveWhatsAppProviderConfig,
   sendWhatsAppTextViaProvider,
+  SESSION_TTL_SECONDS,
   type WhatsAppNotificationEvent,
   type WhatsAppProvider,
 } from './src/server/whatsappService.ts';
@@ -28,10 +32,45 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const CANONICAL_SITE_URL = 'https://vardaanhealthservice.com';
+const SESSION_COOKIE_NAME = 'vardaan_session';
+const DATA_DIR = path.resolve(__dirname, '.data');
+const AUTH_HASH_STORE_PATH = path.join(DATA_DIR, 'auth-hashes.json');
+const SESSION_KEY_STORE_PATH = path.join(DATA_DIR, 'session-key');
 
-const sessionSigner = createWhatsAppOtpManager();
-const passwordAuth = createPasswordAuthManager();
+function resolvePersistentSessionSecret(): string {
+  const fromEnv = (process.env.WHATSAPP_SESSION_SECRET || '').trim();
+  if (fromEnv && !fromEnv.startsWith('YOUR_') && fromEnv.length >= 16) {
+    return fromEnv;
+  }
+  try {
+    if (fs.existsSync(SESSION_KEY_STORE_PATH)) {
+      const existing = fs.readFileSync(SESSION_KEY_STORE_PATH, 'utf8').trim();
+      if (existing.length >= 32) {
+        return existing;
+      }
+    }
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(SESSION_KEY_STORE_PATH, generated, { mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const sessionSigner = createWhatsAppOtpManager(resolvePersistentSessionSecret());
+const passwordAuth = createPasswordAuthManager(() => process.env, {
+  hashStorePath: AUTH_HASH_STORE_PATH,
+});
 const rateBuckets = new Map<string, number[]>();
+
+const ROLE_DISPLAY_LABELS: Record<AuthUserRole, string> = {
+  customer: 'Customer',
+  health_partner: 'Health Partner',
+  delivery_partner: 'Delivery Partner',
+  doctor: 'Doctor',
+  admin: 'Admin',
+};
 
 function checkRateLimit(key: string, maxRequests: number, windowMs: number): boolean {
   const now = Date.now();
@@ -47,6 +86,111 @@ function checkRateLimit(key: string, maxRequests: number, windowMs: number): boo
 function extractBearerToken(authHeader: string | undefined): string {
   const raw = String(authHeader || '');
   return raw.startsWith('Bearer ') ? raw.slice(7).trim() : '';
+}
+
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  const raw = String(cookieHeader || '');
+  if (!raw) return out;
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: express.Request): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(req.secure || forwardedProto === 'https');
+}
+
+function setSessionCookie(
+  req: express.Request,
+  res: express.Response,
+  token: string
+): void {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${SESSION_TTL_SECONDS}`,
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: express.Request, res: express.Response): void {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function isSameOriginRequest(req: express.Request): boolean {
+  const originHeader = String(req.headers.origin || '').trim();
+  if (!originHeader) return true;
+  const hostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (!hostHeader) return true;
+  try {
+    const originUrl = new URL(originHeader);
+    return originUrl.host.toLowerCase() === hostHeader;
+  } catch {
+    return false;
+  }
+}
+
+function resolveRequestSession(req: express.Request): {
+  token: string;
+  viaCookie: boolean;
+  session: ReturnType<typeof sessionSigner.verifySessionToken>;
+} {
+  const bearer = extractBearerToken(req.headers.authorization);
+  if (bearer) {
+    return {
+      token: bearer,
+      viaCookie: false,
+      session: sessionSigner.verifySessionToken(bearer),
+    };
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[SESSION_COOKIE_NAME] || '';
+  if (cookieToken) {
+    return {
+      token: cookieToken,
+      viaCookie: true,
+      session: sessionSigner.verifySessionToken(cookieToken),
+    };
+  }
+  return { token: '', viaCookie: false, session: null };
 }
 
 function resolvePublicSiteBase(): string {
@@ -99,6 +243,7 @@ async function startServer() {
       { loc: `${siteBase}/book`, changefreq: 'daily', priority: '0.9' },
       { loc: `${siteBase}/portal`, changefreq: 'weekly', priority: '0.8' },
       { loc: `${siteBase}/contact`, changefreq: 'monthly', priority: '0.7' },
+      { loc: `${siteBase}/privacy`, changefreq: 'monthly', priority: '0.5' },
     ];
     const xml =
       `<?xml version="1.0" encoding="UTF-8"?>\n` +
@@ -111,6 +256,38 @@ async function startServer() {
         .join('\n') +
       `\n</urlset>\n`;
     res.type('application/xml; charset=utf-8').send(xml);
+  });
+
+  // =========================================================================
+  // Play Store (TWA / App Links) & App Store (Universal Links) Domain Proofs
+  // =========================================================================
+
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const filePath = path.resolve(
+      __dirname,
+      'public',
+      '.well-known',
+      'assetlinks.json'
+    );
+    if (fs.existsSync(filePath)) {
+      res.type('application/json; charset=utf-8').sendFile(filePath);
+    } else {
+      res.status(404).json({ error: 'assetlinks.json not found' });
+    }
+  });
+
+  app.get('/.well-known/apple-app-site-association', (_req, res) => {
+    const filePath = path.resolve(
+      __dirname,
+      'public',
+      '.well-known',
+      'apple-app-site-association'
+    );
+    if (fs.existsSync(filePath)) {
+      res.type('application/json; charset=utf-8').sendFile(filePath);
+    } else {
+      res.status(404).json({ error: 'apple-app-site-association not found' });
+    }
   });
 
   // =========================================================================
@@ -227,6 +404,37 @@ async function startServer() {
     res.json(passwordAuth.getStatus());
   });
 
+  // Restore active persistent device session from HttpOnly cookie (stays active until explicit Sign Out)
+  app.get('/api/auth/session', (req, res) => {
+    const { token, session } = resolveRequestSession(req);
+    if (!session) {
+      res.json({ authenticated: false });
+      return;
+    }
+    const role = normalizeAuthRole(session.role);
+    if (!role) {
+      res.json({ authenticated: false });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      phone: session.phone,
+      role,
+      authMethod: session.authMethod || 'password',
+      sessionToken: token,
+    });
+  });
+
+  // Explicit Sign Out — clears the persistent HttpOnly session cookie on this device
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
   // One-time atomic first-run Admin password claim (locks itself once claimed or when ADMIN_PASSWORD env is set)
   app.post('/api/auth/admin/claim', async (req, res) => {
     if (!checkRateLimit(`admin-claim:${req.ip || 'unknown'}`, 10, 15 * 60 * 1000)) {
@@ -258,6 +466,7 @@ async function startServer() {
       role: 'admin',
       authMethod: 'password',
     });
+    setSessionCookie(req, res, sessionToken);
 
     res.json({
       ok: true,
@@ -306,6 +515,7 @@ async function startServer() {
       role: result.role,
       authMethod: 'password',
     });
+    setSessionCookie(req, res, sessionToken);
 
     res.json({
       ok: true,
@@ -359,6 +569,7 @@ async function startServer() {
       role: result.role,
       authMethod: 'password',
     });
+    setSessionCookie(req, res, sessionToken);
 
     res.json({
       ok: true,
@@ -370,10 +581,85 @@ async function startServer() {
     });
   });
 
-  // Authenticated password rotation (requires valid Bearer session token)
+  // Forgot Password — generates a new strong temporary password and sends it directly to the user's WhatsApp
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    if (!checkRateLimit(`forgot-pw:${req.ip || 'unknown'}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many password recovery attempts. Please wait a few minutes.',
+      });
+      return;
+    }
+
+    const role = normalizeAuthRole(req.body?.role);
+    const phone = normalizeIndianPhone(req.body?.phone);
+    if (!role) {
+      res.status(400).json({ ok: false, error: 'Please select a valid account role.' });
+      return;
+    }
+    if (!phone) {
+      res.status(400).json({
+        ok: false,
+        error: 'Please enter your registered 10-digit Indian WhatsApp mobile number.',
+      });
+      return;
+    }
+
+    const whatsappConfig = resolveWhatsAppProviderConfig(process.env);
+    const statusInfo = readWhatsAppProviderStatus(process.env);
+    if (!whatsappConfig) {
+      res.status(503).json({
+        ok: false,
+        configured: false,
+        adminWhatsAppPhone: statusInfo.adminPhone,
+        error:
+          'Automated WhatsApp password delivery requires Meta WhatsApp Cloud API or Twilio WhatsApp credentials in Settings → Secrets. You can tap the button below to request an instant manual reset on Vardaan WhatsApp Support.',
+      });
+      return;
+    }
+
+    const roleLabel = ROLE_DISPLAY_LABELS[role] || 'Account';
+    const resetResult = await passwordAuth.resetPasswordWithWhatsAppDelivery(
+      role,
+      phone,
+      async (temporaryPassword) => {
+        const messageText = buildForgotPasswordWhatsAppMessage(
+          roleLabel,
+          phone,
+          temporaryPassword
+        );
+        return sendWhatsAppTextViaProvider(whatsappConfig, phone, messageText);
+      }
+    );
+
+    if (!resetResult.ok) {
+      res.status(resetResult.status).json({
+        ok: false,
+        configured: true,
+        retryAfterSec: resetResult.retryAfterSec,
+        error: resetResult.error,
+      });
+      return;
+    }
+
+    const maskedPhone = `+91 ${phone.slice(0, 2)}******${phone.slice(-2)}`;
+    res.json({
+      ok: true,
+      configured: true,
+      deliveredViaWhatsApp: true,
+      provider: whatsappConfig.provider,
+      maskedPhone,
+      message: `A new strong password has been sent directly to your WhatsApp (${maskedPhone}). Sign in with it now and update it anytime from your portal.`,
+    });
+  });
+
+  // Authenticated password rotation (accepts Bearer token or HttpOnly session cookie)
   app.post('/api/auth/change-password', async (req, res) => {
-    const token = extractBearerToken(req.headers.authorization);
-    const session = sessionSigner.verifySessionToken(token);
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
     if (!session) {
       res.status(401).json({
         ok: false,
@@ -423,7 +709,8 @@ async function startServer() {
       eventType !== 'booking_created' &&
       eventType !== 'partner_registered' &&
       eventType !== 'partner_status_changed' &&
-      eventType !== 'request_status_changed'
+      eventType !== 'request_status_changed' &&
+      eventType !== 'request_broadcast_partner'
     ) {
       res.status(400).json({ ok: false, error: 'Unsupported notification event type.' });
       return;
@@ -438,15 +725,19 @@ async function startServer() {
     let sessionProvider: WhatsAppProvider | null = null;
     if (
       eventType === 'partner_status_changed' ||
-      eventType === 'request_status_changed'
+      eventType === 'request_status_changed' ||
+      eventType === 'request_broadcast_partner'
     ) {
-      const token = extractBearerToken(req.headers.authorization);
-      const session = sessionSigner.verifySessionToken(token);
+      const { viaCookie, session } = resolveRequestSession(req);
+      if (viaCookie && !isSameOriginRequest(req)) {
+        res.status(403).json({ ok: false, delivered: false, error: 'Invalid request origin.' });
+        return;
+      }
       if (!session) {
         res.status(401).json({
           ok: false,
           delivered: false,
-          error: 'Verified sign-in session required to dispatch status notifications.',
+          error: 'Verified sign-in session required to dispatch notifications.',
         });
         return;
       }
@@ -485,6 +776,15 @@ async function startServer() {
       recipients.add(config.adminPhone);
     } else if (eventType === 'partner_registered') {
       recipients.add(config.adminPhone);
+    } else if (eventType === 'request_broadcast_partner') {
+      const rawList = Array.isArray((body as { toPhones?: unknown[] }).toPhones)
+        ? ((body as { toPhones?: unknown[] }).toPhones as unknown[]).slice(0, 25)
+        : [targetPhone];
+      for (const p of rawList) {
+        const clean = normalizeIndianPhone(p);
+        if (clean) recipients.add(clean);
+      }
+      if (recipients.size === 0) recipients.add(targetPhone);
     } else {
       recipients.add(targetPhone);
     }

@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { evaluatePasswordStrength } from '../utils/passwordStrength.ts';
 import { normalizeIndianPhone } from './whatsappService.ts';
 
@@ -22,6 +24,9 @@ const SCRYPT_BLOCK_SIZE = 8;
 const SCRYPT_PARALLELIZATION = 1;
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_WINDOW_MS = 15 * 60 * 1000;
+const FORGOT_PASSWORD_COOLDOWN_MS = 60 * 1000;
+const FORGOT_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+const FORGOT_PASSWORD_MAX_PER_WINDOW = 3;
 
 export type AuthUserRole =
   | 'customer'
@@ -53,6 +58,50 @@ export interface PasswordAuthStatus {
 export function normalizeAuthRole(raw: unknown): AuthUserRole | null {
   const value = String(raw || '').trim() as AuthUserRole;
   return VALID_ROLES.has(value) ? value : null;
+}
+
+const TEMP_UPPER = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+const TEMP_LOWER = 'abcdefghijkmnopqrstuvwxyz';
+const TEMP_DIGITS = '23456789';
+const TEMP_SYMBOLS = '@#$%&*!';
+
+function pickRandomChar(alphabet: string): string {
+  return alphabet[crypto.randomInt(0, alphabet.length)];
+}
+
+/**
+ * Generates a cryptographically random 12-character password guaranteed to satisfy
+ * Vardaan's strong password policy (uppercase, lowercase, digit, symbol, no phone match).
+ */
+export function generateStrongTemporaryPassword(phone10?: string): string {
+  const all = `${TEMP_UPPER}${TEMP_LOWER}${TEMP_DIGITS}${TEMP_SYMBOLS}`;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const chars: string[] = [
+      pickRandomChar(TEMP_UPPER),
+      pickRandomChar(TEMP_UPPER),
+      pickRandomChar(TEMP_LOWER),
+      pickRandomChar(TEMP_LOWER),
+      pickRandomChar(TEMP_DIGITS),
+      pickRandomChar(TEMP_DIGITS),
+      pickRandomChar(TEMP_SYMBOLS),
+      pickRandomChar(TEMP_SYMBOLS),
+    ];
+    while (chars.length < 12) {
+      chars.push(pickRandomChar(all));
+    }
+    // Cryptographic Fisher-Yates shuffle
+    for (let i = chars.length - 1; i > 0; i -= 1) {
+      const j = crypto.randomInt(0, i + 1);
+      const tmp = chars[i];
+      chars[i] = chars[j];
+      chars[j] = tmp;
+    }
+    const candidate = chars.join('');
+    if (evaluatePasswordStrength(candidate, phone10).isValid) {
+      return candidate;
+    }
+  }
+  return `Vh#${crypto.randomBytes(5).toString('hex')}A9!`;
 }
 
 export async function hashPassword(password: string): Promise<string> {
@@ -110,13 +159,67 @@ function readConfiguredAdminPassword(
   return raw;
 }
 
+interface PersistedHashStore {
+  version: 1;
+  claimedAdminHash: string | null;
+  userHashes: Record<string, string>;
+}
+
+interface PasswordAuthManagerOptions {
+  hashStorePath?: string;
+}
+
 export function createPasswordAuthManager(
-  envProvider: () => Record<string, string | undefined> = () => process.env
+  envProvider: () => Record<string, string | undefined> = () => process.env,
+  options?: PasswordAuthManagerOptions
 ) {
   const userHashes = new Map<string, string>();
   const failedAttempts = new Map<string, FailedAttemptRecord>();
+  const forgotResetHistory = new Map<string, number[]>();
   let claimedAdminHash: string | null = null;
   let claimingAdminLock = false;
+
+  const hashStorePath = options?.hashStorePath
+    ? path.resolve(options.hashStorePath)
+    : null;
+
+  // Load persisted salted scrypt hashes (never plaintext) so registered devices survive server restarts
+  if (hashStorePath && fs.existsSync(hashStorePath)) {
+    try {
+      const raw = fs.readFileSync(hashStorePath, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<PersistedHashStore>;
+      if (typeof parsed.claimedAdminHash === 'string' && parsed.claimedAdminHash.startsWith('scrypt$')) {
+        claimedAdminHash = parsed.claimedAdminHash;
+      }
+      if (parsed.userHashes && typeof parsed.userHashes === 'object') {
+        for (const [k, v] of Object.entries(parsed.userHashes)) {
+          if (typeof v === 'string' && v.startsWith('scrypt$')) {
+            userHashes.set(k, v);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed store and start fresh
+    }
+  }
+
+  const persistHashes = (): void => {
+    if (!hashStorePath) return;
+    try {
+      const dir = path.dirname(hashStorePath);
+      fs.mkdirSync(dir, { recursive: true });
+      const payload: PersistedHashStore = {
+        version: 1,
+        claimedAdminHash,
+        userHashes: Object.fromEntries(userHashes.entries()),
+      };
+      const tmpPath = `${hashStorePath}.${process.pid}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), { mode: 0o600 });
+      fs.renameSync(tmpPath, hashStorePath);
+    } catch {
+      // Non-fatal on read-only environments
+    }
+  };
 
   // Precomputed dummy hash to equalize timing when account is missing
   const dummySalt = crypto.randomBytes(16).toString('hex');
@@ -224,6 +327,7 @@ export function createPasswordAuthManager(
         };
       }
       claimedAdminHash = await hashPassword(password);
+      persistHashes();
       clearFailures(`admin:${adminPhone}`);
       return { ok: true, phone: adminPhone };
     } finally {
@@ -267,6 +371,7 @@ export function createPasswordAuthManager(
 
     const hash = await hashPassword(password);
     userHashes.set(key, hash);
+    persistHashes();
     clearFailures(key);
     return { ok: true, phone: phone10, role };
   };
@@ -356,7 +461,7 @@ export function createPasswordAuthManager(
         ok: false,
         status: 401,
         error:
-          'Invalid mobile number or password. If you have not set a password yet, use "New Registration" or sign in with WhatsApp OTP.',
+          'Invalid mobile number or password. If you are new, use "New Registration", or use "Forgot Password" to receive a reset password on WhatsApp.',
       };
     }
 
@@ -421,6 +526,7 @@ export function createPasswordAuthManager(
         };
       }
       claimedAdminHash = await hashPassword(newPassword);
+      persistHashes();
       return { ok: true };
     }
 
@@ -454,7 +560,115 @@ export function createPasswordAuthManager(
     }
 
     userHashes.set(key, await hashPassword(newPassword));
+    persistHashes();
     return { ok: true };
+  };
+
+  /**
+   * Generates a strong temporary password and delivers it directly to the user's WhatsApp.
+   * Commits the new salted scrypt hash ONLY when WhatsApp delivery succeeds so a failed
+   * delivery never locks the user out of their existing password.
+   */
+  const resetPasswordWithWhatsAppDelivery = async (
+    role: AuthUserRole,
+    phone10: string,
+    deliverViaWhatsApp: (
+      tempPassword: string
+    ) => Promise<{ ok: true; messageId?: string } | { ok: false; error: string }>,
+    nowMs: number = Date.now()
+  ): Promise<
+    | { ok: true; phone: string; role: AuthUserRole; messageId?: string }
+    | { ok: false; status: number; error: string; retryAfterSec?: number }
+  > => {
+    const key = `${role}:${phone10}`;
+    const recent = (forgotResetHistory.get(key) || []).filter(
+      (ts) => nowMs - ts < FORGOT_PASSWORD_WINDOW_MS
+    );
+
+    if (recent.length > 0) {
+      const lastMs = recent[recent.length - 1];
+      const elapsed = nowMs - lastMs;
+      if (elapsed < FORGOT_PASSWORD_COOLDOWN_MS) {
+        const retryAfterSec = Math.ceil((FORGOT_PASSWORD_COOLDOWN_MS - elapsed) / 1000);
+        return {
+          ok: false,
+          status: 429,
+          retryAfterSec,
+          error: `Please wait ${retryAfterSec}s before requesting another password reset on WhatsApp.`,
+        };
+      }
+    }
+
+    if (recent.length >= FORGOT_PASSWORD_MAX_PER_WINDOW) {
+      return {
+        ok: false,
+        status: 429,
+        error:
+          'Too many password reset requests for this mobile number. Please wait 15 minutes and try again.',
+      };
+    }
+
+    if (role === 'admin') {
+      const envAdminPwd = readConfiguredAdminPassword(envProvider());
+      const adminPhone = getAdminPhone();
+      if (envAdminPwd) {
+        return {
+          ok: false,
+          status: 403,
+          error:
+            'Admin password is managed via Settings → Secrets (ADMIN_PASSWORD) and cannot be reset over WhatsApp.',
+        };
+      }
+      if (phone10 !== adminPhone) {
+        return {
+          ok: false,
+          status: 403,
+          error: `Admin password reset is restricted to the official Admin WhatsApp number (+91 ${adminPhone}).`,
+        };
+      }
+      if (!claimedAdminHash) {
+        return {
+          ok: false,
+          status: 404,
+          error:
+            'No Admin password has been claimed yet. Set up your first-run Admin password directly on the Admin tab.',
+        };
+      }
+    } else if (!userHashes.has(key)) {
+      return {
+        ok: false,
+        status: 404,
+        error:
+          'No registered password account was found for this role and mobile number. Please use "New Registration" first.',
+      };
+    }
+
+    const tempPassword = generateStrongTemporaryPassword(phone10);
+    const delivery = await deliverViaWhatsApp(tempPassword);
+    if (!delivery.ok) {
+      return {
+        ok: false,
+        status: 502,
+        error: `Could not deliver password on WhatsApp: ${delivery.error}. Your previous password remains unchanged.`,
+      };
+    }
+
+    const nextHash = await hashPassword(tempPassword);
+    if (role === 'admin') {
+      claimedAdminHash = nextHash;
+    } else {
+      userHashes.set(key, nextHash);
+    }
+    persistHashes();
+    clearFailures(key);
+    forgotResetHistory.set(key, [...recent, nowMs]);
+
+    return {
+      ok: true,
+      phone: phone10,
+      role,
+      messageId: delivery.messageId,
+    };
   };
 
   return {
@@ -463,5 +677,6 @@ export function createPasswordAuthManager(
     registerUserPassword,
     authenticateWithPassword,
     changePassword,
+    resetPasswordWithWhatsAppDelivery,
   };
 }
