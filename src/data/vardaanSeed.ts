@@ -1,9 +1,9 @@
-import {
+import type {
   PaymentSettlementRecord,
   ServiceRequestRecord,
   VardaanUser,
-} from '../types/vardaan';
-import { VARDAAN_UPI } from '../utils/settlements';
+} from '../types/vardaan.ts';
+import { VARDAAN_UPI } from '../utils/settlements.ts';
 
 function makeDocumentSvgDataUrl(title: string, idNumber: string, holder: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="520" height="320" viewBox="0 0 520 320">

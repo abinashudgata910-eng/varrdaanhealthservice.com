@@ -1,9 +1,9 @@
-import {
+import type {
   PaymentSettlementRecord,
   SettlementStatus,
   SettlementType,
   UserRole,
-} from '../types/vardaan';
+} from '../types/vardaan.ts';
 
 export const VARDAAN_UPI = {
   merchantName: 'VARDAAN HEALTH CARE',

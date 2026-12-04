@@ -1,11 +1,11 @@
-import {
+import type {
   ApprovalStatus,
   RegistrationPayload,
   ServiceBookingPayload,
   ServiceType,
   UserRole,
   VardaanUser,
-} from '../types/vardaan';
+} from '../types/vardaan.ts';
 
 export const VARDAAN_BRAND = {
   name: 'Vardaan Health',

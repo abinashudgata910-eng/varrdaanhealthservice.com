@@ -1,11 +1,11 @@
-import {
+import type {
   DoctorDepartment,
   RequestActivityFootprint,
   ServiceRequestRecord,
   ServiceType,
   UserRole,
   VardaanUser,
-} from '../types/vardaan';
+} from '../types/vardaan.ts';
 
 export interface MedicalDepartmentMeta {
   id: DoctorDepartment;

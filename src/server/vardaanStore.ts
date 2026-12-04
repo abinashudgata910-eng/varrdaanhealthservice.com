@@ -5,7 +5,7 @@ import {
   SEED_SETTLEMENTS,
   SEED_USERS,
 } from '../data/vardaanSeed.ts';
-import {
+import type {
   ApprovalStatus,
   DoctorDepartment,
   PaymentSettlementRecord,
