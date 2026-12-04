@@ -25,6 +25,7 @@ import {
   extractIndianPincodeFromAddressComponents,
   isValidCoordinatePair,
 } from './src/utils/mapsHelpers.ts';
+import { createVardaanStore } from './src/server/vardaanStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,6 +37,7 @@ const SESSION_COOKIE_NAME = 'vardaan_session';
 const DATA_DIR = path.resolve(__dirname, '.data');
 const AUTH_HASH_STORE_PATH = path.join(DATA_DIR, 'auth-hashes.json');
 const SESSION_KEY_STORE_PATH = path.join(DATA_DIR, 'session-key');
+const VARDAAN_STORE_PATH = path.join(DATA_DIR, 'vardaan-store.json');
 
 function resolvePersistentSessionSecret(): string {
   const fromEnv = (process.env.WHATSAPP_SESSION_SECRET || '').trim();
@@ -62,6 +64,7 @@ const sessionSigner = createWhatsAppOtpManager(resolvePersistentSessionSecret())
 const passwordAuth = createPasswordAuthManager(() => process.env, {
   hashStorePath: AUTH_HASH_STORE_PATH,
 });
+const vardaanStore = createVardaanStore({ storePath: VARDAAN_STORE_PATH });
 const rateBuckets = new Map<string, number[]>();
 
 const ROLE_DISPLAY_LABELS: Record<AuthUserRole, string> = {
@@ -223,7 +226,13 @@ function resolveGoogleMapsApiKey(): string {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
+  app.use(express.json({ limit: '512kb' }));
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    next();
+  });
 
   // =========================================================================
   // Search Engine Crawlability Routes (robots.txt & sitemap.xml)
@@ -416,12 +425,14 @@ async function startServer() {
       res.json({ authenticated: false });
       return;
     }
+    const storedUser = vardaanStore.findUserByRoleAndPhone(role, session.phone) || null;
     res.json({
       authenticated: true,
       phone: session.phone,
       role,
       authMethod: session.authMethod || 'password',
       sessionToken: token,
+      user: storedUser,
     });
   });
 
@@ -468,6 +479,7 @@ async function startServer() {
     });
     setSessionCookie(req, res, sessionToken);
 
+    const adminProfile = vardaanStore.findUserByRoleAndPhone('admin', result.phone) || null;
     res.json({
       ok: true,
       phone: result.phone,
@@ -475,6 +487,7 @@ async function startServer() {
       authMethod: 'password',
       verifiedAtMs: nowMs,
       sessionToken,
+      user: adminProfile,
     });
   });
 
@@ -571,6 +584,7 @@ async function startServer() {
     });
     setSessionCookie(req, res, sessionToken);
 
+    const storedUser = vardaanStore.findUserByRoleAndPhone(result.role, result.phone) || null;
     res.json({
       ok: true,
       phone: result.phone,
@@ -578,6 +592,7 @@ async function startServer() {
       authMethod: 'password',
       verifiedAtMs: nowMs,
       sessionToken,
+      user: storedUser,
     });
   });
 
@@ -690,6 +705,205 @@ async function startServer() {
       return;
     }
 
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // Cross-Device Persistent State Sync, Partner Approvals, Dispatch & Settlements
+  // =========================================================================
+
+  // Role-scoped state sync:
+  // - Admin: all users (pending partners/doctors sorted first), all requests, all settlements
+  // - Partner/Doctor: own profile + eligible open broadcast & own accepted requests + own settlements
+  // - Customer: own profile + own requests + own settlements
+  // - Unauthenticated: aggregate non-PII counts only
+  app.get('/api/state/sync', (req, res) => {
+    const { session } = resolveRequestSession(req);
+    const role = session ? normalizeAuthRole(session.role) : null;
+    const scoped = vardaanStore.getScopedStateForSession(
+      session && role ? { role, phone: session.phone } : null
+    );
+    res.json({ ok: true, ...scoped });
+  });
+
+  // Register / update the authenticated caller's own profile (forces 'pending' for partners & doctors)
+  app.post('/api/users/profile', (req, res) => {
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    if (!session) {
+      res.status(401).json({ ok: false, error: 'Sign-in session required to save profile.' });
+      return;
+    }
+    const role = normalizeAuthRole(session.role);
+    if (!role) {
+      res.status(400).json({ ok: false, error: 'Invalid session role.' });
+      return;
+    }
+    const result = vardaanStore.upsertAuthenticatedUserProfile(
+      role,
+      session.phone,
+      req.body || {}
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, user: result.data });
+  });
+
+  // Admin-only partner/doctor approval, rejection, termination, or reactivation
+  app.patch('/api/admin/users/:uid/status', (req, res) => {
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    const role = session ? normalizeAuthRole(session.role) : null;
+    if (!session || role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'Admin authorization required.' });
+      return;
+    }
+    const uid = String(req.params.uid || '').trim();
+    const status = req.body?.status;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+    const result = vardaanStore.updatePartnerStatusByAdmin(uid, status, reason);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, user: result.data });
+  });
+
+  // Create a 1-hour care request (broadcasts to matching approved partners/departmental doctors & Admin)
+  app.post('/api/requests', (req, res) => {
+    if (!checkRateLimit(`req-create:${req.ip || 'unknown'}`, 30, 15 * 60 * 1000)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many booking requests. Please wait a moment and try again.',
+      });
+      return;
+    }
+    const result = vardaanStore.createServiceRequest(req.body || {});
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, request: result.data });
+  });
+
+  // Atomic exclusive first-to-accept lock by an approved partner or departmental doctor
+  app.post('/api/requests/:requestId/accept', (req, res) => {
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    const role = session ? normalizeAuthRole(session.role) : null;
+    if (!session || !role) {
+      res.status(401).json({ ok: false, error: 'Verified sign-in required to accept requests.' });
+      return;
+    }
+    const requestId = String(req.params.requestId || '').trim();
+    const result = vardaanStore.acceptRequestExclusively(requestId, role, session.phone);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, request: result.data });
+  });
+
+  // Update request status/assignment (Admin, owning Customer cancel, or exclusive accepting Partner/Doctor)
+  app.patch('/api/requests/:requestId', (req, res) => {
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    const role = session ? normalizeAuthRole(session.role) : null;
+    if (!session || !role) {
+      res.status(401).json({ ok: false, error: 'Verified sign-in required to update requests.' });
+      return;
+    }
+    const requestId = String(req.params.requestId || '').trim();
+    const result = vardaanStore.updateServiceRequest(
+      requestId,
+      role,
+      session.phone,
+      req.body || {}
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, request: result.data });
+  });
+
+  // Submit online UPI payment proof or partner COD settlement
+  app.post('/api/settlements', (req, res) => {
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    const role = session ? normalizeAuthRole(session.role) : null;
+    const result = vardaanStore.createSettlement(
+      req.body || {},
+      session && role ? { role, phone: session.phone } : null
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, settlement: result.data });
+  });
+
+  // Admin-only verify/reject settlement
+  app.patch('/api/admin/settlements/:settlementId', (req, res) => {
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    const role = session ? normalizeAuthRole(session.role) : null;
+    if (!session || role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'Admin authorization required.' });
+      return;
+    }
+    const settlementId = String(req.params.settlementId || '').trim();
+    const result = vardaanStore.updateSettlementByAdmin(
+      settlementId,
+      req.body?.status,
+      req.body?.adminNote,
+      req.body?.verifiedByName
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.json({ ok: true, settlement: result.data });
+  });
+
+  // Admin-only delete settlement
+  app.delete('/api/admin/settlements/:settlementId', (req, res) => {
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    const role = session ? normalizeAuthRole(session.role) : null;
+    if (!session || role !== 'admin') {
+      res.status(403).json({ ok: false, error: 'Admin authorization required.' });
+      return;
+    }
+    const settlementId = String(req.params.settlementId || '').trim();
+    const result = vardaanStore.deleteSettlementByAdmin(settlementId);
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
     res.json({ ok: true });
   });
 
@@ -821,7 +1035,10 @@ async function startServer() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

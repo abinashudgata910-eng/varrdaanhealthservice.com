@@ -10,6 +10,7 @@ import {
   LogOut,
   Plus,
   Radio,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
@@ -71,6 +72,7 @@ interface RoleWorkspaceProps {
     verifiedByName?: string
   ) => Promise<void>;
   onDeleteSettlement: (settlementId: string) => Promise<void>;
+  onRefreshState?: () => Promise<void>;
 }
 
 export function RoleWorkspace({
@@ -88,6 +90,7 @@ export function RoleWorkspace({
   onCreateSettlement,
   onUpdateSettlementStatus,
   onDeleteSettlement,
+  onRefreshState,
 }: RoleWorkspaceProps) {
   const [showChangePwd, setShowChangePwd] = useState(false);
   const [currentPwd, setCurrentPwd] = useState('');
@@ -101,6 +104,20 @@ export function RoleWorkspace({
     type: 'ok' | 'err';
     message: string;
   } | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const [healthServiceFilter, setHealthServiceFilter] = useState<
+    'all' | 'home_treatment' | 'home_icu' | 'sample_collection'
+  >('all');
+
+  const handleManualSync = async () => {
+    if (!onRefreshState) return;
+    setSyncing(true);
+    try {
+      await onRefreshState();
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   // Always read the latest user status from state so Admin approval or termination takes effect instantaneously!
   const liveUser =
@@ -120,12 +137,21 @@ export function RoleWorkspace({
   const openBroadcastRequests =
     liveUser.role === 'customer' || liveUser.role === 'admin'
       ? []
-      : visibleRequests.filter((req) => isRequestOpenForBroadcast(req));
+      : visibleRequests
+          .filter((req) => isRequestOpenForBroadcast(req))
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+  const displayedOpenBroadcastRequests =
+    liveUser.role === 'health_partner' && healthServiceFilter !== 'all'
+      ? openBroadcastRequests.filter((req) => req.serviceType === healthServiceFilter)
+      : openBroadcastRequests;
 
   const myAcceptedRequests =
     liveUser.role === 'customer' || liveUser.role === 'admin'
-      ? visibleRequests
-      : visibleRequests.filter((req) => isRequestClaimedByUser(req, liveUser));
+      ? [...visibleRequests].sort((a, b) => b.createdAtMs - a.createdAtMs)
+      : visibleRequests
+          .filter((req) => isRequestClaimedByUser(req, liveUser))
+          .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
   const nextStatusFor = (status: RequestStatus): RequestStatus | null => {
     if (status === 'requested' || status === 'assigned') return 'en_route';
@@ -195,6 +221,21 @@ export function RoleWorkspace({
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
+          {onRefreshState && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleManualSync()}
+              aria-label="Sync live requests and account status"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:border-[#0F766E] hover:text-[#0F766E] disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw
+                className={`h-4 w-4 text-[#0F766E] ${syncing ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{syncing ? 'Syncing...' : 'Refresh'}</span>
+            </button>
+          )}
           {liveUser.role === 'customer' && (
             <button
               type="button"
@@ -435,6 +476,23 @@ export function RoleWorkspace({
                   />
                 </div>
               )}
+
+              {onRefreshState && (
+                <div className="mt-5">
+                  <button
+                    type="button"
+                    disabled={syncing}
+                    onClick={() => void handleManualSync()}
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-lg border border-amber-300 bg-white px-4 py-2 text-xs font-semibold text-amber-950 hover:border-amber-500 disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{syncing ? 'Checking...' : 'Check Approval Status'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -454,6 +512,7 @@ export function RoleWorkspace({
             onCreateSettlement={onCreateSettlement}
             onUpdateSettlementStatus={onUpdateSettlementStatus}
             onDeleteSettlement={onDeleteSettlement}
+            onRefresh={onRefreshState}
           />
         </div>
       )}
@@ -490,26 +549,69 @@ export function RoleWorkspace({
           {/* SECTION 1 (Partners & Doctors): Open Broadcast Requests */}
           {liveUser.role !== 'customer' && (
             <div className="space-y-3">
-              <div className="flex items-center gap-2">
-                <Radio className="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
-                <h2 className="text-lg font-bold text-slate-950">
-                  Open Broadcast Queue — Accept First ({openBroadcastRequests.length})
-                </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Radio className="h-4 w-4 text-[#0F766E]" aria-hidden="true" />
+                  <h2 className="text-lg font-bold text-slate-950">
+                    Open Broadcast Queue — Accept First ({openBroadcastRequests.length})
+                  </h2>
+                </div>
               </div>
 
-              {openBroadcastRequests.length === 0 ? (
+              {liveUser.role === 'health_partner' && (
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  role="group"
+                  aria-label="Filter clinical requests by service category"
+                >
+                  {(
+                    [
+                      ['all', `All Clinical (${openBroadcastRequests.length})`],
+                      [
+                        'home_treatment',
+                        `Home Treatment (${openBroadcastRequests.filter((r) => r.serviceType === 'home_treatment').length})`,
+                      ],
+                      [
+                        'home_icu',
+                        `Home ICU Setup (${openBroadcastRequests.filter((r) => r.serviceType === 'home_icu').length})`,
+                      ],
+                      [
+                        'sample_collection',
+                        `Lab Sample Collection (${openBroadcastRequests.filter((r) => r.serviceType === 'sample_collection').length})`,
+                      ],
+                    ] as ['all' | 'home_treatment' | 'home_icu' | 'sample_collection', string][]
+                  ).map(([svc, label]) => (
+                    <button
+                      key={svc}
+                      type="button"
+                      onClick={() => setHealthServiceFilter(svc)}
+                      className={`min-h-[36px] rounded-lg border px-3 text-xs font-semibold cursor-pointer ${
+                        healthServiceFilter === svc
+                          ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {displayedOpenBroadcastRequests.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-300 bg-white p-6 text-center text-xs text-slate-600">
                   No unclaimed{' '}
                   {liveUser.role === 'doctor'
                     ? `${getDepartmentShortLabel(inferDoctorDepartment(liveUser))} consultation`
                     : liveUser.role === 'delivery_partner'
                       ? 'medicine delivery'
-                      : 'home treatment / ICU / lab'}{' '}
+                      : healthServiceFilter === 'all'
+                        ? 'home treatment / ICU / lab sample'
+                        : getServiceLabel(healthServiceFilter).toLowerCase()}{' '}
                   requests right now. New customer requests will broadcast here instantly.
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {openBroadcastRequests.map((req) => {
+                  {displayedOpenBroadcastRequests.map((req) => {
                     const sla = computeSlaRemaining(req.createdAtMs, nowMs, req.status, 60);
                     const eligibleToAccept = canUserAcceptRequest(req, liveUser);
                     return (

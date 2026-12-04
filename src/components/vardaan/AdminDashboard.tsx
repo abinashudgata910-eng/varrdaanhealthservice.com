@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Ban, Check, Eye, Lock, Radio, RotateCcw, X } from 'lucide-react';
+import { Ban, Check, Eye, Lock, Radio, RefreshCw, RotateCcw, X } from 'lucide-react';
 import {
   ApprovalStatus,
   PaymentSettlementRecord,
   RequestStatus,
   ServiceRequestRecord,
+  ServiceType,
   SettlementStatus,
   UserRole,
   VardaanUser,
@@ -47,6 +48,7 @@ interface AdminDashboardProps {
     verifiedByName?: string
   ) => Promise<void>;
   onDeleteSettlement: (settlementId: string) => Promise<void>;
+  onRefresh?: () => Promise<void>;
 }
 
 type AdminTab = 'partners' | 'dispatch' | 'settlements';
@@ -62,13 +64,16 @@ export function AdminDashboard({
   onCreateSettlement,
   onUpdateSettlementStatus,
   onDeleteSettlement,
+  onRefresh,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('partners');
   const [roleFilter, setRoleFilter] = useState<'all' | UserRole>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | ApprovalStatus>('all');
+  const [serviceFilter, setServiceFilter] = useState<'all' | ServiceType>('all');
   const [previewDocUser, setPreviewDocUser] = useState<VardaanUser | null>(null);
   const [terminatingUid, setTerminatingUid] = useState<string | null>(null);
   const [terminationReason, setTerminationReason] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
 
   const partnerUsers = users.filter((u) =>
     ['doctor', 'health_partner', 'delivery_partner'].includes(u.role)
@@ -82,11 +87,18 @@ export function AdminDashboard({
   ).length;
   const settlementStats = computeSettlementStats(settlements);
 
-  const filteredPartners = partnerUsers.filter((u) => {
-    const matchRole = roleFilter === 'all' || u.role === roleFilter;
-    const matchStatus = statusFilter === 'all' || u.approvalStatus === statusFilter;
-    return matchRole && matchStatus;
-  });
+  const filteredPartners = partnerUsers
+    .filter((u) => {
+      const matchRole = roleFilter === 'all' || u.role === roleFilter;
+      const matchStatus = statusFilter === 'all' || u.approvalStatus === statusFilter;
+      return matchRole && matchStatus;
+    })
+    .sort((a, b) => {
+      const aPending = a.approvalStatus === 'pending' ? 0 : 1;
+      const bPending = b.approvalStatus === 'pending' ? 0 : 1;
+      if (aPending !== bPending) return aPending - bPending;
+      return b.createdAtMs - a.createdAtMs;
+    });
 
   const approvedFieldPartners = partnerUsers.filter(
     (u) =>
@@ -107,38 +119,108 @@ export function AdminDashboard({
     setTerminationReason('');
   };
 
+  const sortedRequests = [...requests].sort((a, b) => b.createdAtMs - a.createdAtMs);
+  const filteredRequests =
+    serviceFilter === 'all'
+      ? sortedRequests
+      : sortedRequests.filter((r) => r.serviceType === serviceFilter);
+
+  const countByService = (type: ServiceType) =>
+    requests.filter((r) => r.serviceType === type).length;
+
+  const handleManualRefresh = async () => {
+    if (!onRefresh) return;
+    setRefreshing(true);
+    try {
+      await onRefresh();
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   return (
     <div className="space-y-8">
-      {/* KPI Summary Strip */}
+      {/* KPI Summary Strip — every card navigates directly to its live queue */}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-5">
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('partners');
+            setRoleFilter('all');
+            setStatusFilter('pending');
+          }}
+          className={`rounded-xl border bg-white p-5 text-left transition-colors cursor-pointer ${
+            activeTab === 'partners' && statusFilter === 'pending'
+              ? 'border-amber-500 ring-1 ring-amber-400'
+              : 'border-amber-200 hover:border-amber-400'
+          }`}
+        >
           <p className="text-xs font-medium text-slate-500">Pending Approvals</p>
           <p className="mt-1 font-mono text-2xl font-bold text-amber-700 tabular-nums">
             {pendingCount}
           </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('partners');
+            setRoleFilter('all');
+            setStatusFilter('approved');
+          }}
+          className={`rounded-xl border bg-white p-5 text-left transition-colors cursor-pointer ${
+            activeTab === 'partners' && statusFilter === 'approved'
+              ? 'border-emerald-600 ring-1 ring-emerald-500'
+              : 'border-slate-200 hover:border-emerald-400'
+          }`}
+        >
           <p className="text-xs font-medium text-slate-500">Approved Roster</p>
           <p className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
             {approvedCount}
           </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('partners');
+            setRoleFilter('all');
+            setStatusFilter('terminated');
+          }}
+          className={`rounded-xl border bg-white p-5 text-left transition-colors cursor-pointer ${
+            activeTab === 'partners' && statusFilter === 'terminated'
+              ? 'border-red-500 ring-1 ring-red-400'
+              : 'border-slate-200 hover:border-red-400'
+          }`}
+        >
           <p className="text-xs font-medium text-slate-500">Terminated Accounts</p>
           <p className="mt-1 font-mono text-2xl font-bold text-red-700 tabular-nums">
             {terminatedCount}
           </p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-5">
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('dispatch');
+            setServiceFilter('all');
+          }}
+          className={`rounded-xl border bg-white p-5 text-left transition-colors cursor-pointer ${
+            activeTab === 'dispatch'
+              ? 'border-[#0F766E] ring-1 ring-[#0F766E]'
+              : 'border-slate-200 hover:border-[#0F766E]'
+          }`}
+        >
           <p className="text-xs font-medium text-slate-500">Live 1-Hr Requests</p>
           <p className="mt-1 font-mono text-2xl font-bold text-[#0F766E] tabular-nums">
             {activeRequestsCount}
           </p>
-        </div>
+        </button>
         <button
           type="button"
           onClick={() => setActiveTab('settlements')}
-          className="col-span-2 rounded-xl border border-slate-200 bg-white p-5 text-left transition-colors hover:border-[#0F766E] md:col-span-1 cursor-pointer"
+          className={`col-span-2 rounded-xl border bg-white p-5 text-left transition-colors md:col-span-1 cursor-pointer ${
+            activeTab === 'settlements'
+              ? 'border-[#0F766E] ring-1 ring-[#0F766E]'
+              : 'border-slate-200 hover:border-[#0F766E]'
+          }`}
         >
           <p className="text-xs font-medium text-slate-500">Pending COD / UPI</p>
           <p className="mt-1 font-mono text-2xl font-bold text-amber-700 tabular-nums">
@@ -225,11 +307,11 @@ export function AdminDashboard({
               ))}
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {(
                 [
                   ['all', 'All Status'],
-                  ['pending', 'Pending'],
+                  ['pending', `Pending (${pendingCount})`],
                   ['approved', 'Approved'],
                   ['terminated', 'Terminated'],
                 ] as ['all' | ApprovalStatus, string][]
@@ -247,6 +329,28 @@ export function AdminDashboard({
                   {label}
                 </button>
               ))}
+              {onRefresh && (
+                <button
+                  type="button"
+                  disabled={refreshing}
+                  onClick={async () => {
+                    setRefreshing(true);
+                    try {
+                      await onRefresh();
+                    } finally {
+                      setRefreshing(false);
+                    }
+                  }}
+                  aria-label="Refresh approval queue"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <span>{refreshing ? 'Syncing...' : 'Refresh Queue'}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -425,7 +529,57 @@ export function AdminDashboard({
       {/* TAB 2: 1-Hour SLA Dispatch Board */}
       {activeTab === 'dispatch' && (
         <div className="space-y-4">
-          {requests.map((req) => {
+          {/* Service-Type Filters + Refresh */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filter dispatch by service type">
+              {(
+                [
+                  ['all', `All Services (${requests.length})`],
+                  ['home_treatment', `Home Treatment (${countByService('home_treatment')})`],
+                  ['medicine_delivery', `Medicine Delivery (${countByService('medicine_delivery')})`],
+                  ['doctor_consultation', `Doctor Consultation (${countByService('doctor_consultation')})`],
+                  ['home_icu', `Home ICU Setup (${countByService('home_icu')})`],
+                  ['sample_collection', `Lab Sample Collection (${countByService('sample_collection')})`],
+                ] as ['all' | ServiceType, string][]
+              ).map(([svc, label]) => (
+                <button
+                  key={svc}
+                  type="button"
+                  onClick={() => setServiceFilter(svc)}
+                  className={`min-h-[38px] rounded-lg border px-3 text-xs font-semibold cursor-pointer ${
+                    serviceFilter === svc
+                      ? 'border-[#0F766E] bg-[#0F766E] text-white'
+                      : 'border-slate-200 bg-white text-slate-700 hover:border-slate-400'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={() => void handleManualRefresh()}
+                aria-label="Refresh dispatch requests"
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] disabled:opacity-60 cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+                <span>{refreshing ? 'Syncing...' : 'Refresh Requests'}</span>
+              </button>
+            )}
+          </div>
+
+          {filteredRequests.length === 0 && (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600">
+              No {serviceFilter === 'all' ? '' : `${getServiceLabel(serviceFilter)} `}requests found yet.
+            </div>
+          )}
+
+          {filteredRequests.map((req) => {
             const sla = computeSlaRemaining(req.createdAtMs, nowMs, req.status, 60);
             const claimed = isRequestClaimed(req);
             const eligibleBroadcastCount = getEligibleBroadcastRecipients(req, users).length;

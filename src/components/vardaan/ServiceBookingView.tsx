@@ -47,6 +47,7 @@ import {
   validateServiceBooking,
   VARDAAN_BRAND,
 } from '../../utils/vardaan';
+import { PublicDirectorySummary } from '../../utils/stateSyncClient';
 import { UpiQrPaymentCard } from './UpiQrPaymentCard';
 import { VardaanLocationMapPicker } from './VardaanLocationMapPicker';
 
@@ -55,6 +56,7 @@ interface ServiceBookingViewProps {
   initialMapLocation?: SelectedMapLocation | null;
   currentUser: VardaanUser | null;
   users?: VardaanUser[];
+  publicSummary?: PublicDirectorySummary | null;
   onCreateRequest: (record: ServiceRequestRecord) => Promise<void>;
   onCreateSettlement?: (record: PaymentSettlementRecord) => Promise<void>;
   onGoToPortal: () => void;
@@ -65,6 +67,7 @@ export function ServiceBookingView({
   initialMapLocation,
   currentUser,
   users = [],
+  publicSummary = null,
   onCreateRequest,
   onCreateSettlement,
   onGoToPortal,
@@ -90,11 +93,29 @@ export function ServiceBookingView({
   const [upiReceiptName, setUpiReceiptName] = useState('');
   const [upiReceiptDataUrl, setUpiReceiptDataUrl] = useState('');
   const [upiError, setUpiError] = useState('');
+  const [submitError, setSubmitError] = useState('');
   const [errors, setErrors] = useState<BookingValidationErrors>({});
   const [createdRecord, setCreatedRecord] = useState<ServiceRequestRecord | null>(null);
   const [createdSettlement, setCreatedSettlement] =
     useState<PaymentSettlementRecord | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const activeDoctorsInSelectedDept =
+    publicSummary?.approvedDoctorsByDepartment?.[doctorDepartment] ??
+    getEligibleBroadcastRecipients(
+      { serviceType: 'doctor_consultation', doctorDepartment },
+      users
+    ).length;
+
+  const activeDeliveryPartnerCount =
+    publicSummary?.approvedByRole?.delivery_partner ??
+    getEligibleBroadcastRecipients({ serviceType: 'medicine_delivery' }, users)
+      .length;
+
+  const activeHealthPartnerCount =
+    publicSummary?.approvedByRole?.health_partner ??
+    getEligibleBroadcastRecipients({ serviceType: 'home_treatment' }, users)
+      .length;
 
   useEffect(() => {
     if (!initialMapLocation) return;
@@ -183,6 +204,7 @@ export function ServiceBookingView({
 
     setErrors({});
     setUpiError('');
+    setSubmitError('');
     setSubmitting(true);
     try {
       const now = Date.now();
@@ -259,6 +281,12 @@ export function ServiceBookingView({
 
       setCreatedSettlement(linkedSettlement);
       setCreatedRecord(record);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to submit your 1-hour request right now. Please try again.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -510,13 +538,8 @@ export function ServiceBookingView({
             <p className="mt-2 text-xs text-slate-700">
               Your consultation request will broadcast immediately to all approved{' '}
               <strong>{getDepartmentLabel(doctorDepartment)}</strong> doctors (
-              {
-                getEligibleBroadcastRecipients(
-                  { serviceType: 'doctor_consultation', doctorDepartment },
-                  users
-                ).length
-              }{' '}
-              currently active). Once one doctor accepts, it locks exclusively to them.
+              {activeDoctorsInSelectedDept} currently active). Once one doctor accepts, it
+              locks exclusively to them.
             </p>
           </div>
         )}
@@ -527,12 +550,8 @@ export function ServiceBookingView({
             <span>
               <strong>Instant Broadcast Dispatch:</strong> This request will alert all approved{' '}
               {serviceType === 'medicine_delivery'
-                ? `Delivery Partners (${
-                    getEligibleBroadcastRecipients({ serviceType }, users).length
-                  } active)`
-                : `Health Partners (${
-                    getEligibleBroadcastRecipients({ serviceType }, users).length
-                  } active)`}
+                ? `Delivery Partners (${activeDeliveryPartnerCount} active)`
+                : `Health Partners (${activeHealthPartnerCount} active)`}
               . Once the first partner accepts, the request and all follow-up footprints lock
               exclusively to them and Admin.
             </span>
@@ -849,12 +868,21 @@ export function ServiceBookingView({
           )}
         </div>
 
+        {submitError && (
+          <p
+            role="alert"
+            className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-xs font-medium text-red-800"
+          >
+            {submitError}
+          </p>
+        )}
+
         <button
           type="submit"
           disabled={submitting}
           className="inline-flex min-h-[48px] w-full items-center justify-center rounded-lg bg-[#0F766E] px-6 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#115E59] disabled:opacity-60 cursor-pointer"
         >
-          Generate 1-Hour Service Request
+          {submitting ? 'Broadcasting 1-Hour Request...' : 'Generate 1-Hour Service Request'}
         </button>
       </form>
     </section>

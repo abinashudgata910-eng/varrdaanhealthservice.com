@@ -59,8 +59,23 @@ import {
   buildAcceptRequestPatch,
   getDepartmentLabel,
   getEligibleBroadcastRecipients,
+  isRequestClaimedByUser,
+  isRequestOpenForBroadcast,
+  isRequestVisibleToUser,
   isValidDoctorDepartment,
 } from './utils/dispatchRouting';
+import {
+  acceptServiceRequestApi,
+  createServiceRequestApi,
+  createSettlementApi,
+  deleteSettlementApi,
+  fetchSyncedStateApi,
+  PublicDirectorySummary,
+  saveUserProfileApi,
+  updatePartnerStatusApi,
+  updateServiceRequestApi,
+  updateSettlementStatusApi,
+} from './utils/stateSyncClient';
 import { VARDAAN_UPI } from './utils/settlements';
 import { getServiceLabel, ROLE_LABELS } from './utils/vardaan';
 import { sendWhatsAppNotificationApi } from './utils/whatsappClient';
@@ -421,6 +436,8 @@ function VardaanHealthApp() {
   const [whatsappSessionToken, setWhatsappSessionToken] = useState<string | null>(
     null
   );
+  const [publicSummary, setPublicSummary] =
+    useState<PublicDirectorySummary | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [draftMapLocation, setDraftMapLocation] =
@@ -430,6 +447,54 @@ function VardaanHealthApp() {
     () =>
       window.location.pathname.replace(/^\/+|\/+$/g, '').toLowerCase() ===
       'privacy'
+  );
+
+  // Server-authoritative cross-device state sync (brings newly registered partner/doctor approval requests to Admin,
+  // propagates Admin approvals/terminations to partners, and keeps broadcast/exclusive requests & settlements in sync)
+  const syncFromServer = useCallback(
+    async (tokenOverride?: string | null, expectedRole?: UserRole) => {
+      const token =
+        tokenOverride !== undefined ? tokenOverride : whatsappSessionToken;
+      const synced = await fetchSyncedStateApi(token);
+      if (!synced) return;
+
+      if (synced.publicSummary) {
+        setPublicSummary(synced.publicSummary);
+      }
+
+      if (!synced.authenticated) {
+        return;
+      }
+
+      const resolvedRole = synced.sessionRole || expectedRole;
+      const isAdminPayload =
+        resolvedRole === 'admin' ||
+        synced.users.length > 1 ||
+        (synced.users.length === 1 && synced.users[0].role === 'admin');
+
+      if (isAdminPayload) {
+        if (synced.users.length > 0) {
+          setUsers(synced.users);
+        }
+      } else if (synced.users.length > 0) {
+        const ownProfile = synced.users[0];
+        setUsers((prev) => {
+          const filtered = prev.filter(
+            (u) =>
+              u.uid !== ownProfile.uid &&
+              !(u.role === ownProfile.role && u.phone === ownProfile.phone)
+          );
+          return [ownProfile, ...filtered];
+        });
+        setCurrentUserUid(ownProfile.uid);
+        saveActiveDevicePointer(ownProfile);
+      }
+
+      // ALWAYS sync authoritative role-scoped requests & settlements when authenticated
+      setRequests(synced.requests);
+      setSettlements(synced.settlements);
+    },
+    [whatsappSessionToken]
   );
 
   // Restore server-verified HttpOnly device session on startup/reopen (stays active until explicit Sign Out)
@@ -445,6 +510,12 @@ function VardaanHealthApp() {
         clearActiveDevicePointer();
         setCurrentUserUid(null);
         setWhatsappSessionToken(null);
+        // Fetch public non-PII approved partner counts for the booking page
+        void fetchSyncedStateApi(null).then((pub) => {
+          if (active && pub?.publicSummary) {
+            setPublicSummary(pub.publicSummary);
+          }
+        });
         return;
       }
 
@@ -452,6 +523,39 @@ function VardaanHealthApp() {
       const verifiedPhone: string = session.phone;
       const pointer = readActiveDevicePointer();
       setWhatsappSessionToken(session.sessionToken || null);
+
+      // When opening the installed app (or root '/') while already signed in as Admin, Partner, or Doctor,
+      // land directly in their live Role Portal so approval queues and 1-hour requests show immediately.
+      const pathClean = window.location.pathname
+        .replace(/^\/+|\/+$/g, '')
+        .toLowerCase();
+      const isStandaloneApp =
+        window.matchMedia?.('(display-mode: standalone)').matches ||
+        (window.navigator as { standalone?: boolean }).standalone === true;
+      if (
+        pathClean === '' &&
+        (verifiedRole !== 'customer' || isStandaloneApp)
+      ) {
+        setActiveView('portal');
+        window.history.replaceState(null, '', '/portal');
+      }
+
+      if (session.user) {
+        const serverUser = session.user;
+        setUsers((prev) => {
+          const filtered = prev.filter(
+            (u) =>
+              u.uid !== serverUser.uid &&
+              !(u.role === serverUser.role && u.phone === serverUser.phone)
+          );
+          return [serverUser, ...filtered];
+        });
+        setCurrentUserUid(serverUser.uid);
+        saveActiveDevicePointer(serverUser);
+        void syncFromServer(session.sessionToken || null, verifiedRole);
+        return;
+      }
+
       setUsers((prev) => {
         const matched =
           (pointer
@@ -500,12 +604,42 @@ function VardaanHealthApp() {
         saveActiveDevicePointer(restored);
         return [restored, ...prev];
       });
+      void syncFromServer(session.sessionToken || null, verifiedRole);
     });
 
     return () => {
       active = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Live background sync while signed in: refreshes Admin approval queue & partner approval status across devices
+  useEffect(() => {
+    if (!currentUserUid) return;
+
+    void syncFromServer();
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void syncFromServer();
+      }
+    }, 5000);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void syncFromServer();
+      }
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [currentUserUid, syncFromServer]);
 
   // Real-time cross-tab synchronization so accepting a request in one tab immediately hides it in other open partner tabs
   useEffect(() => {
@@ -899,15 +1033,24 @@ function VardaanHealthApp() {
       };
 
       setUsers((prev) => {
-        const exists = prev.some((u) => u.uid === verifiedUser.uid);
-        return exists
-          ? prev.map((u) => (u.uid === verifiedUser.uid ? verifiedUser : u))
-          : [verifiedUser, ...prev];
+        const filtered = prev.filter(
+          (u) =>
+            u.uid !== verifiedUser.uid &&
+            !(u.role === verifiedUser.role && u.phone === verifiedUser.phone)
+        );
+        return [verifiedUser, ...filtered];
       });
 
       setCurrentUserUid(verifiedUser.uid);
       setWhatsappSessionToken(verification.sessionToken);
       saveActiveDevicePointer(verifiedUser);
+      setActiveView('portal');
+      if (window.location.pathname !== '/portal') {
+        window.history.replaceState(null, '', '/portal');
+      }
+
+      // Pull fresh role-scoped state from server immediately (e.g. pending partner approvals for Admin)
+      void syncFromServer(verification.sessionToken, verifiedUser.role);
 
       const fbUser = auth.currentUser;
       if (isVerifiedFirebaseUser(fbUser) && fbUser) {
@@ -926,7 +1069,7 @@ function VardaanHealthApp() {
 
       window.scrollTo(0, 0);
     },
-    []
+    [syncFromServer]
   );
 
   const handleSignOut = useCallback(() => {
@@ -937,21 +1080,40 @@ function VardaanHealthApp() {
   }, []);
 
   const handleRegisterUser = useCallback(
-    async (newUser: VardaanUser) => {
+    async (
+      newUser: VardaanUser,
+      sessionTokenOverride?: string
+    ): Promise<VardaanUser> => {
+      const token = sessionTokenOverride ?? whatsappSessionToken;
+      // Persist registration profile on the server immediately so Admin sees the approval request across devices
+      const serverRes = await saveUserProfileApi(newUser, token);
+      if (!serverRes.ok || !serverRes.user) {
+        throw new Error(
+          serverRes.error ||
+            'Could not save your registration profile to Vardaan Health server. Please check your details and try again.'
+        );
+      }
+      const persistedUser = serverRes.user;
+
       setUsers((prev) => {
-        const filtered = prev.filter((u) => u.uid !== newUser.uid);
-        return [newUser, ...filtered];
+        const filtered = prev.filter(
+          (u) =>
+            u.uid !== persistedUser.uid &&
+            !(u.role === persistedUser.role && u.phone === persistedUser.phone)
+        );
+        return [persistedUser, ...filtered];
       });
 
       const fbUser = auth.currentUser;
       if (isVerifiedFirebaseUser(fbUser) && fbUser) {
         const adminCloud = isBootstrappedAdminUser(fbUser);
-        const targetUid = adminCloud ? newUser.uid : fbUser.uid;
-        if (adminCloud || newUser.role !== 'admin') {
+        const targetUid = adminCloud ? persistedUser.uid : fbUser.uid;
+        if (adminCloud || persistedUser.role !== 'admin') {
           try {
             await setDoc(
               doc(db, 'users', targetUid),
-              buildFirestoreUserPayload(newUser, targetUid)
+              buildFirestoreUserPayload(persistedUser, targetUid),
+              { merge: true }
             );
           } catch (error) {
             handleFirestoreError(error, OperationType.CREATE, `users/${targetUid}`);
@@ -960,22 +1122,26 @@ function VardaanHealthApp() {
       }
 
       if (
-        newUser.role === 'doctor' ||
-        newUser.role === 'health_partner' ||
-        newUser.role === 'delivery_partner'
+        persistedUser.role === 'doctor' ||
+        persistedUser.role === 'health_partner' ||
+        persistedUser.role === 'delivery_partner'
       ) {
         void sendWhatsAppNotificationApi(
           {
             eventType: 'partner_registered',
-            toPhone: newUser.phone,
-            partnerName: newUser.fullName,
-            roleLabel: ROLE_LABELS[newUser.role],
+            toPhone: persistedUser.phone,
+            partnerName: persistedUser.fullName,
+            roleLabel: ROLE_LABELS[persistedUser.role],
             credentialId:
-              newUser.drivingLicenseNumber || newUser.registrationNumber || 'Submitted',
+              persistedUser.drivingLicenseNumber ||
+              persistedUser.registrationNumber ||
+              'Submitted',
           },
-          whatsappSessionToken
+          token
         );
       }
+
+      return persistedUser;
     },
     [whatsappSessionToken]
   );
@@ -1001,6 +1167,20 @@ function VardaanHealthApp() {
         )
       );
 
+      // Persist Admin approval / rejection / termination on server so the partner sees it immediately on their device
+      const serverRes = await updatePartnerStatusApi(
+        uid,
+        status,
+        reason,
+        whatsappSessionToken
+      );
+      if (serverRes.ok && serverRes.user) {
+        const serverUpdated = serverRes.user;
+        setUsers((prev) =>
+          prev.map((u) => (u.uid === serverUpdated.uid ? serverUpdated : u))
+        );
+      }
+
       const fbUser = auth.currentUser;
       if (target && isBootstrappedAdminUser(fbUser)) {
         try {
@@ -1017,7 +1197,8 @@ function VardaanHealthApp() {
                     : '',
               },
               uid
-            )
+            ),
+            { merge: true }
           );
         } catch (error) {
           handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
@@ -1045,20 +1226,32 @@ function VardaanHealthApp() {
 
   const handleCreateRequest = useCallback(
     async (record: ServiceRequestRecord) => {
-      setRequests((prev) => [record, ...prev]);
+      const serverRes = await createServiceRequestApi(record);
+      if (!serverRes.ok || !serverRes.request) {
+        throw new Error(
+          serverRes.error ||
+            'Could not broadcast your 1-hour request to the dispatch server. Please verify your details and try again.'
+        );
+      }
+      const savedReq = serverRes.request;
+      setRequests((prev) => [
+        savedReq,
+        ...prev.filter((r) => r.requestId !== savedReq.requestId),
+      ]);
+      void syncFromServer();
 
       const fbUser = auth.currentUser;
       if (isVerifiedFirebaseUser(fbUser) && fbUser) {
         try {
           await setDoc(
-            doc(db, 'serviceRequests', record.requestId),
-            buildFirestoreRequestPayload(record, fbUser.uid)
+            doc(db, 'serviceRequests', savedReq.requestId),
+            buildFirestoreRequestPayload(savedReq, fbUser.uid)
           );
         } catch (error) {
           handleFirestoreError(
             error,
             OperationType.CREATE,
-            `serviceRequests/${record.requestId}`
+            `serviceRequests/${savedReq.requestId}`
           );
         }
       }
@@ -1066,18 +1259,18 @@ function VardaanHealthApp() {
       void sendWhatsAppNotificationApi(
         {
           eventType: 'booking_created',
-          toPhone: record.customerPhone,
-          requestId: record.requestId,
-          customerName: record.customerName,
-          serviceLabel: getServiceLabel(record.serviceType),
-          address: record.address,
-          pincode: record.pincode,
+          toPhone: savedReq.customerPhone,
+          requestId: savedReq.requestId,
+          customerName: savedReq.customerName,
+          serviceLabel: getServiceLabel(savedReq.serviceType),
+          address: savedReq.address,
+          pincode: savedReq.pincode,
         },
         whatsappSessionToken
       );
 
       // Broadcast WhatsApp alert to all eligible approved partners / departmental doctors
-      const eligibleRecipients = getEligibleBroadcastRecipients(record, users);
+      const eligibleRecipients = getEligibleBroadcastRecipients(savedReq, users);
       const partnerPhones = eligibleRecipients
         .map((u) => u.phone)
         .filter(Boolean);
@@ -1087,19 +1280,19 @@ function VardaanHealthApp() {
             eventType: 'request_broadcast_partner',
             toPhone: partnerPhones[0],
             toPhones: partnerPhones,
-            requestId: record.requestId,
-            serviceLabel: getServiceLabel(record.serviceType),
-            departmentLabel: record.doctorDepartment
-              ? getDepartmentLabel(record.doctorDepartment)
+            requestId: savedReq.requestId,
+            serviceLabel: getServiceLabel(savedReq.serviceType),
+            departmentLabel: savedReq.doctorDepartment
+              ? getDepartmentLabel(savedReq.doctorDepartment)
               : undefined,
-            address: record.address,
-            pincode: record.pincode,
+            address: savedReq.address,
+            pincode: savedReq.pincode,
           },
           whatsappSessionToken
         );
       }
     },
-    [users, whatsappSessionToken]
+    [syncFromServer, users, whatsappSessionToken]
   );
 
   const handleAcceptRequest = useCallback(
@@ -1118,10 +1311,28 @@ function VardaanHealthApp() {
         return { ok: false, error: decision.error };
       }
 
+      // Authoritative atomic first-to-accept lock on server
+      const serverRes = await acceptServiceRequestApi(
+        requestId,
+        whatsappSessionToken
+      );
+      if (!serverRes.ok) {
+        void syncFromServer();
+        return {
+          ok: false,
+          error:
+            serverRes.error ||
+            'This request was already accepted by another partner and is no longer available.',
+        };
+      }
+
       const patch = decision.patch;
+      const authoritativeReq = serverRes.request;
       setRequests((prev) =>
         prev.map((r) =>
-          r.requestId === requestId ? { ...r, ...patch, updatedAtMs: now } : r
+          r.requestId === requestId
+            ? authoritativeReq || { ...r, ...patch, updatedAtMs: now }
+            : r
         )
       );
 
@@ -1166,7 +1377,7 @@ function VardaanHealthApp() {
 
       return { ok: true };
     },
-    [requests, whatsappSessionToken]
+    [requests, syncFromServer, whatsappSessionToken]
   );
 
   const handleUpdateRequest = useCallback(
@@ -1232,6 +1443,21 @@ function VardaanHealthApp() {
         )
       );
 
+      const serverRes = await updateServiceRequestApi(
+        requestId,
+        {
+          ...patch,
+          ...(nextActivityLog ? { activityLog: nextActivityLog } : {}),
+        },
+        whatsappSessionToken
+      );
+      if (serverRes.ok && serverRes.request) {
+        const savedReq = serverRes.request;
+        setRequests((prev) =>
+          prev.map((r) => (r.requestId === savedReq.requestId ? savedReq : r))
+        );
+      }
+
       const fbUser = auth.currentUser;
       if (isBootstrappedAdminUser(fbUser)) {
         const sanitizedPatch: Record<string, unknown> = {
@@ -1286,6 +1512,14 @@ function VardaanHealthApp() {
     async (record: PaymentSettlementRecord) => {
       setSettlements((prev) => [record, ...prev]);
 
+      const serverRes = await createSettlementApi(record, whatsappSessionToken);
+      if (serverRes.ok && serverRes.settlement) {
+        const saved = serverRes.settlement;
+        setSettlements((prev) =>
+          prev.map((s) => (s.settlementId === saved.settlementId ? saved : s))
+        );
+      }
+
       const fbUser = auth.currentUser;
       if (isVerifiedFirebaseUser(fbUser) && fbUser) {
         const adminCloud = isBootstrappedAdminUser(fbUser);
@@ -1307,7 +1541,7 @@ function VardaanHealthApp() {
         }
       }
     },
-    []
+    [whatsappSessionToken]
   );
 
   const handleUpdateSettlementStatus = useCallback(
@@ -1338,6 +1572,20 @@ function VardaanHealthApp() {
         )
       );
 
+      const serverRes = await updateSettlementStatusApi(
+        settlementId,
+        status,
+        cleanNote,
+        cleanVerifier,
+        whatsappSessionToken
+      );
+      if (serverRes.ok && serverRes.settlement) {
+        const saved = serverRes.settlement;
+        setSettlements((prev) =>
+          prev.map((s) => (s.settlementId === saved.settlementId ? saved : s))
+        );
+      }
+
       const fbUser = auth.currentUser;
       if (isBootstrappedAdminUser(fbUser)) {
         try {
@@ -1352,24 +1600,62 @@ function VardaanHealthApp() {
         }
       }
     },
-    []
+    [whatsappSessionToken]
   );
 
-  const handleDeleteSettlement = useCallback(async (settlementId: string) => {
-    setSettlements((prev) => prev.filter((s) => s.settlementId !== settlementId));
+  const handleDeleteSettlement = useCallback(
+    async (settlementId: string) => {
+      setSettlements((prev) => prev.filter((s) => s.settlementId !== settlementId));
 
-    const fbUser = auth.currentUser;
-    if (isBootstrappedAdminUser(fbUser)) {
-      try {
-        await deleteDoc(doc(db, 'settlements', settlementId));
-      } catch {
-        // Seeded local-only settlement may not exist in Firestore yet
+      await deleteSettlementApi(settlementId, whatsappSessionToken);
+
+      const fbUser = auth.currentUser;
+      if (isBootstrappedAdminUser(fbUser)) {
+        try {
+          await deleteDoc(doc(db, 'settlements', settlementId));
+        } catch {
+          // Seeded local-only settlement may not exist in Firestore yet
+        }
       }
-    }
-  }, []);
+    },
+    [whatsappSessionToken]
+  );
 
   const currentUser =
     currentUserUid ? users.find((u) => u.uid === currentUserUid) || null : null;
+
+  // Live notification badge count for Header, Mobile Bottom Nav & Home Quick Launch Bar
+  const portalAlertCount = (() => {
+    if (!currentUser) return 0;
+    if (currentUser.role === 'admin') {
+      const pendingApprovals = users.filter(
+        (u) =>
+          ['doctor', 'health_partner', 'delivery_partner'].includes(u.role) &&
+          u.approvalStatus === 'pending'
+      ).length;
+      const openRequests = requests.filter(
+        (r) => r.status !== 'completed' && r.status !== 'cancelled'
+      ).length;
+      return pendingApprovals + openRequests;
+    }
+    if (currentUser.role === 'customer') {
+      return requests.filter(
+        (r) =>
+          isRequestVisibleToUser(r, currentUser) &&
+          r.status !== 'completed' &&
+          r.status !== 'cancelled'
+      ).length;
+    }
+    if (currentUser.approvalStatus !== 'approved') return 0;
+    return requests.filter(
+      (r) =>
+        isRequestVisibleToUser(r, currentUser) &&
+        (isRequestOpenForBroadcast(r) ||
+          (isRequestClaimedByUser(r, currentUser) &&
+            r.status !== 'completed' &&
+            r.status !== 'cancelled'))
+    ).length;
+  })();
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F8FAFC] text-slate-950">
@@ -1396,12 +1682,15 @@ function VardaanHealthApp() {
       <VardaanHeader
         activeView={activeView}
         currentUser={currentUser}
+        portalAlertCount={portalAlertCount}
         onNavigate={navigate}
       />
 
       <main className="flex-1">
         {activeView === 'home' && (
           <VardaanHome
+            currentUser={currentUser}
+            portalAlertCount={portalAlertCount}
             onBookService={handleBookService}
             onBookFromMapLocation={handleBookFromMapLocation}
             onOpenPortal={handleOpenPortal}
@@ -1416,6 +1705,7 @@ function VardaanHealthApp() {
             initialMapLocation={draftMapLocation}
             currentUser={currentUser}
             users={users}
+            publicSummary={publicSummary}
             onCreateRequest={handleCreateRequest}
             onCreateSettlement={handleCreateSettlement}
             onGoToPortal={() => handleOpenPortal('customer')}
@@ -1439,6 +1729,7 @@ function VardaanHealthApp() {
               onCreateSettlement={handleCreateSettlement}
               onUpdateSettlementStatus={handleUpdateSettlementStatus}
               onDeleteSettlement={handleDeleteSettlement}
+              onRefreshState={() => syncFromServer()}
             />
           ) : (
             <OtpAuthPortal
@@ -1462,7 +1753,12 @@ function VardaanHealthApp() {
         onOpenPrivacy={() => setPrivacyModalOpen(true)}
       />
 
-      <MobileBottomNav activeView={activeView} onNavigate={navigate} />
+      <MobileBottomNav
+        activeView={activeView}
+        currentUser={currentUser}
+        portalAlertCount={portalAlertCount}
+        onNavigate={navigate}
+      />
       <OfflineIndicator />
       <PrivacyPolicyModal
         open={privacyModalOpen}

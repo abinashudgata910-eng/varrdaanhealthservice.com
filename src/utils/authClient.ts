@@ -1,4 +1,4 @@
-import { UserRole } from '../types/vardaan';
+import { UserRole, VardaanUser } from '../types/vardaan';
 
 export interface AuthStatusResponse {
   adminPasswordConfigured: boolean;
@@ -13,6 +13,7 @@ export interface PasswordAuthResponse {
   role?: UserRole;
   verifiedAtMs?: number;
   sessionToken?: string;
+  user?: VardaanUser | null;
   adminSetupRequired?: boolean;
   error?: string;
 }
@@ -22,6 +23,7 @@ export interface ActiveSessionResponse {
   phone?: string;
   role?: UserRole;
   sessionToken?: string;
+  user?: VardaanUser | null;
 }
 
 export interface ForgotPasswordWhatsAppResponse {
@@ -62,6 +64,7 @@ export async function fetchActiveSessionApi(): Promise<ActiveSessionResponse | n
       phone: data.phone,
       role: data.role,
       sessionToken: data.sessionToken,
+      user: data.user ?? null,
     };
   } catch {
     return null;
@@ -97,6 +100,7 @@ export async function claimAdminPasswordApi(
     role: data.role,
     verifiedAtMs: data.verifiedAtMs,
     sessionToken: data.sessionToken,
+    user: data.user ?? null,
     error: data.error,
   };
 }
@@ -141,6 +145,7 @@ export async function loginWithPasswordApi(
     role: data.role,
     verifiedAtMs: data.verifiedAtMs,
     sessionToken: data.sessionToken,
+    user: data.user ?? null,
     adminSetupRequired: Boolean(data.adminSetupRequired),
     error: data.error,
   };

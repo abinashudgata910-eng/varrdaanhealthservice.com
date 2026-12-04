@@ -50,7 +50,7 @@ interface OtpAuthPortalProps {
     user: VardaanUser,
     verification: WhatsAppLoginVerification
   ) => void;
-  onRegisterUser: (user: VardaanUser) => Promise<void>;
+  onRegisterUser: (user: VardaanUser, sessionToken?: string) => Promise<VardaanUser | void>;
 }
 
 const ROLES: UserRole[] = [
@@ -147,11 +147,14 @@ export function OtpAuthPortal({
 
   const finishAuthenticatedLogin = async (
     cleanPhone: string,
-    verification: WhatsAppLoginVerification
+    verification: WhatsAppLoginVerification,
+    serverUser?: VardaanUser | null
   ) => {
-    const matched = users.find(
-      (u) => u.phone === cleanPhone && u.role === selectedRole
-    );
+    const matched =
+      (serverUser && serverUser.role === selectedRole && serverUser.phone === cleanPhone
+        ? serverUser
+        : undefined) ||
+      users.find((u) => u.phone === cleanPhone && u.role === selectedRole);
     if (matched) {
       onLoginSuccess(
         {
@@ -194,9 +197,25 @@ export function OtpAuthPortal({
         createdAtMs: now,
         updatedAtMs: now,
       };
-      await onRegisterUser(quickCustomer);
-      onLoginSuccess(quickCustomer, verification);
+      const saved = await onRegisterUser(quickCustomer, verification.sessionToken);
+      onLoginSuccess(saved || quickCustomer, verification);
+      return;
     }
+
+    // Fallback for partner/doctor whose credentials verified on server on a brand-new device
+    const now = verification.verifiedAtMs;
+    const restoredPartner: VardaanUser = {
+      uid: `${selectedRole.slice(0, 4)}-${cleanPhone}`,
+      role: selectedRole,
+      fullName: `${ROLE_LABELS[selectedRole]} ${cleanPhone.slice(-4)}`,
+      phone: cleanPhone,
+      phoneVerified: true,
+      email: firebaseEmail || '',
+      approvalStatus: 'pending',
+      createdAtMs: now,
+      updatedAtMs: now,
+    };
+    onLoginSuccess(restoredPartner, verification);
   };
 
   // First-run Admin strong password setup / claim (locks permanently once claimed)
@@ -239,12 +258,16 @@ export function OtpAuthPortal({
         adminRequiresSetup: false,
       }));
 
-      await finishAuthenticatedLogin(res.phone || targetPhone, {
-        sessionToken: res.sessionToken,
-        verifiedPhone: res.phone || targetPhone,
-        authMethod: 'password',
-        verifiedAtMs: res.verifiedAtMs || Date.now(),
-      });
+      await finishAuthenticatedLogin(
+        res.phone || targetPhone,
+        {
+          sessionToken: res.sessionToken,
+          verifiedPhone: res.phone || targetPhone,
+          authMethod: 'password',
+          verifiedAtMs: res.verifiedAtMs || Date.now(),
+        },
+        res.user
+      );
     } catch {
       setAuthError('Unable to reach authentication server. Please try again.');
     } finally {
@@ -280,12 +303,16 @@ export function OtpAuthPortal({
         return;
       }
 
-      await finishAuthenticatedLogin(res.phone || cleanPhone, {
-        sessionToken: res.sessionToken,
-        verifiedPhone: res.phone || cleanPhone,
-        authMethod: 'password',
-        verifiedAtMs: res.verifiedAtMs || Date.now(),
-      });
+      await finishAuthenticatedLogin(
+        res.phone || cleanPhone,
+        {
+          sessionToken: res.sessionToken,
+          verifiedPhone: res.phone || cleanPhone,
+          authMethod: 'password',
+          verifiedAtMs: res.verifiedAtMs || Date.now(),
+        },
+        res.user
+      );
     } catch {
       setAuthError('Unable to reach authentication server. Please try again.');
     } finally {
@@ -426,15 +453,19 @@ export function OtpAuthPortal({
         updatedAtMs: now,
       };
 
-      await onRegisterUser(newUser);
-      onLoginSuccess(newUser, {
+      const savedUser = await onRegisterUser(newUser, regRes.sessionToken);
+      onLoginSuccess(savedUser || newUser, {
         sessionToken: regRes.sessionToken,
         verifiedPhone: cleanPhone,
         authMethod: 'password',
         verifiedAtMs: now,
       });
-    } catch {
-      setAuthError('Unable to reach authentication server. Please try again.');
+    } catch (err) {
+      setAuthError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to reach authentication server. Please try again.'
+      );
     } finally {
       setSubmitting(false);
     }
