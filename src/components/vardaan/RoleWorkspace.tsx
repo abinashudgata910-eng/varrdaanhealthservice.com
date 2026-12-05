@@ -24,6 +24,10 @@ import {
 } from '../../types/vardaan';
 import { changePasswordApi } from '../../utils/authClient';
 import {
+  buildCustomerHistoryItems,
+  NewRequestDocumentInput,
+} from '../../utils/customerHistory';
+import {
   canUserAcceptRequest,
   getDepartmentShortLabel,
   inferDoctorDepartment,
@@ -40,6 +44,8 @@ import {
   VARDAAN_BRAND,
 } from '../../utils/vardaan';
 import { AdminDashboard } from './AdminDashboard';
+import { AttachDocumentForm } from './AttachDocumentForm';
+import { CustomerHistoryPanel } from './CustomerHistoryPanel';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 import { SettlementSubmitPanel } from './SettlementSubmitPanel';
 
@@ -64,6 +70,10 @@ interface RoleWorkspaceProps {
     requestId: string,
     patch: Partial<ServiceRequestRecord>
   ) => Promise<void>;
+  onAddRequestDocument: (
+    requestId: string,
+    payload: NewRequestDocumentInput
+  ) => Promise<{ ok: boolean; error?: string }>;
   onCreateSettlement: (record: PaymentSettlementRecord) => Promise<void>;
   onUpdateSettlementStatus: (
     settlementId: string,
@@ -87,6 +97,7 @@ export function RoleWorkspace({
   onUpdatePartnerStatus,
   onAcceptRequest,
   onUpdateRequest,
+  onAddRequestDocument,
   onCreateSettlement,
   onUpdateSettlementStatus,
   onDeleteSettlement,
@@ -105,6 +116,9 @@ export function RoleWorkspace({
     message: string;
   } | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [customerTab, setCustomerTab] = useState<'requests' | 'history' | 'payments'>(
+    'requests'
+  );
   const [healthServiceFilter, setHealthServiceFilter] = useState<
     'all' | 'home_treatment' | 'home_icu' | 'sample_collection'
   >('all');
@@ -152,6 +166,21 @@ export function RoleWorkspace({
       : visibleRequests
           .filter((req) => isRequestClaimedByUser(req, liveUser))
           .sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+  const customerHistoryCount =
+    liveUser.role === 'customer'
+      ? buildCustomerHistoryItems(visibleRequests, settlements).length
+      : 0;
+  const customerPaymentsCount =
+    liveUser.role === 'customer'
+      ? settlements.filter(
+          (s) =>
+            s.settlementType === 'customer_online_upi' &&
+            (s.submittedByUid === liveUser.uid ||
+              s.submittedByPhone === liveUser.phone ||
+              visibleRequests.some((r) => r.requestId === s.requestId))
+        ).length
+      : 0;
 
   const nextStatusFor = (status: RequestStatus): RequestStatus | null => {
     if (status === 'requested' || status === 'assigned') return 'en_route';
@@ -509,6 +538,7 @@ export function RoleWorkspace({
             nowMs={nowMs}
             onUpdatePartnerStatus={onUpdatePartnerStatus}
             onAssignRequest={onUpdateRequest}
+            onAddRequestDocument={onAddRequestDocument}
             onCreateSettlement={onCreateSettlement}
             onUpdateSettlementStatus={onUpdateSettlementStatus}
             onDeleteSettlement={onDeleteSettlement}
@@ -520,6 +550,67 @@ export function RoleWorkspace({
       {/* Approved Customer / Doctor / Health Partner / Delivery Partner Operational View */}
       {liveUser.role !== 'admin' && canPartnerAccessJobs(liveUser) && (
         <div className="mt-8 space-y-6">
+          {/* Customer Workspace Navigation Tabs: Live Requests | History (Reports, Rx & Bills) | UPI Payments */}
+          {liveUser.role === 'customer' && (
+            <div
+              role="tablist"
+              aria-label="Customer portal sections"
+              className="flex flex-wrap gap-1.5 rounded-xl bg-slate-100 p-1.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={customerTab === 'requests'}
+                onClick={() => setCustomerTab('requests')}
+                className={`min-h-[44px] flex-1 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer ${
+                  customerTab === 'requests'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-950'
+                }`}
+              >
+                Live Requests ({myAcceptedRequests.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={customerTab === 'history'}
+                onClick={() => setCustomerTab('history')}
+                className={`min-h-[44px] flex-1 rounded-lg px-3 py-2 text-xs font-semibold sm:px-4 sm:text-sm cursor-pointer ${
+                  customerTab === 'history'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-950'
+                }`}
+              >
+                <span className="sm:hidden">History ({customerHistoryCount})</span>
+                <span className="hidden sm:inline">
+                  History: Reports, Prescriptions &amp; Bills ({customerHistoryCount})
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={customerTab === 'payments'}
+                onClick={() => setCustomerTab('payments')}
+                className={`min-h-[44px] flex-1 rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer ${
+                  customerTab === 'payments'
+                    ? 'bg-[#0F766E] text-white'
+                    : 'text-slate-600 hover:bg-white/80 hover:text-slate-950'
+                }`}
+              >
+                UPI Payments ({customerPaymentsCount})
+              </button>
+            </div>
+          )}
+
+          {liveUser.role === 'customer' && customerTab === 'history' && (
+            <CustomerHistoryPanel
+              customer={liveUser}
+              requests={visibleRequests}
+              settlements={settlements}
+              onBookNew={onBookNew}
+            />
+          )}
+
           {liveUser.role !== 'customer' && (
             <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs font-semibold text-emerald-900">
               <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
@@ -694,6 +785,7 @@ export function RoleWorkspace({
           )}
 
           {/* SECTION 2: Customer's Requests OR Partner/Doctor's Exclusively Accepted Jobs */}
+          {(liveUser.role !== 'customer' || customerTab === 'requests') && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-lg font-bold text-slate-950">
@@ -869,15 +961,44 @@ export function RoleWorkspace({
                           </ol>
                         </div>
                       )}
+                      {/* Customer shortcut when reports, prescriptions, or bills exist on this request */}
+                      {liveUser.role === 'customer' &&
+                        ((Array.isArray(req.documents) && req.documents.length > 0) ||
+                          Boolean(req.prescriptionPhotoDataUrl)) && (
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-teal-100 bg-teal-50/50 px-3.5 py-2.5 text-xs">
+                            <span className="font-semibold text-teal-950">
+                              {(Array.isArray(req.documents) ? req.documents.length : 0) +
+                                (req.prescriptionPhotoDataUrl ? 1 : 0)}{' '}
+                              medical record(s) / bill(s) saved for this booking
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setCustomerTab('history')}
+                              className="font-semibold text-[#0F766E] hover:underline cursor-pointer"
+                            >
+                              Open in History &rarr;
+                            </button>
+                          </div>
+                        )}
+
+                      {/* Partner / Doctor Document Upload to Customer History */}
+                      {isPartner && isRequestClaimedByUser(req, liveUser) && (
+                        <AttachDocumentForm
+                          request={req}
+                          actorRole={liveUser.role}
+                          onAttachDocument={onAddRequestDocument}
+                        />
+                      )}
                     </article>
                   );
                 })}
               </div>
             )}
           </div>
+          )}
 
           {/* Customer Online UPI QR Payment OR Health/Delivery Partner COD Settlement QR */}
-          {liveUser.role === 'customer' && (
+          {liveUser.role === 'customer' && customerTab === 'payments' && (
             <SettlementSubmitPanel
               mode="customer"
               currentUser={liveUser}

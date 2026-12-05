@@ -189,8 +189,11 @@ export function isRequestVisibleToUser(
   }
 
   if (user.role === 'customer') {
+    const reqDigits = String(request.customerPhone || '').replace(/\D/g, '').slice(-10);
+    const userDigits = String(user.phone || '').replace(/\D/g, '').slice(-10);
     return (
-      request.customerId === user.uid || request.customerPhone === user.phone
+      request.customerId === user.uid ||
+      (reqDigits.length === 10 && reqDigits === userDigits)
     );
   }
 

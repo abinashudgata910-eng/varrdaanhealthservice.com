@@ -452,22 +452,56 @@ export function createPasswordAuthManager(
     }
 
     const storedHash = userHashes.get(key);
-    if (!storedHash) {
-      // Constant-work verification against dummy hash to reduce timing side channels
-      const dummyHash = await dummyHashPromise;
-      await verifyPasswordHash(password, dummyHash);
-      recordFailure(key, nowMs);
-      return {
-        ok: false,
-        status: 401,
-        error:
-          'Invalid mobile number or password. If you are new, use "New Registration", or use "Forgot Password" to receive a reset password on WhatsApp.',
-      };
+    if (storedHash) {
+      const valid = await verifyPasswordHash(password, storedHash);
+      if (!valid) {
+        recordFailure(key, nowMs);
+        return {
+          ok: false,
+          status: 401,
+          error: 'Invalid mobile number or password.',
+        };
+      }
+      clearFailures(key);
+      return { ok: true, phone: phone10, role };
     }
 
-    const valid = await verifyPasswordHash(password, storedHash);
-    if (!valid) {
-      recordFailure(key, nowMs);
+    // Returning user helper: if a Customer, Health Partner, Delivery Partner, or Doctor
+    // registered in the past and tries to sign in with their exact registered phone + password
+    // while another non-admin role tab is selected, verify against their registered non-admin
+    // role(s) and sign them directly into their real registered role. Never auto-escalates to Admin.
+    const fallbackRoles: AuthUserRole[] = [
+      'customer',
+      'health_partner',
+      'delivery_partner',
+      'doctor',
+    ].filter((r): r is AuthUserRole => r !== role);
+
+    for (const candidateRole of fallbackRoles) {
+      const candidateKey = `${candidateRole}:${phone10}`;
+      const candidateHash = userHashes.get(candidateKey);
+      if (!candidateHash) continue;
+
+      const candidateLockout = checkLockout(candidateKey, nowMs);
+      if (candidateLockout.locked) {
+        return {
+          ok: false,
+          status: 429,
+          retryAfterSec: candidateLockout.retryAfterSec,
+          error: `Too many failed sign-in attempts. Please wait ${Math.ceil(
+            candidateLockout.retryAfterSec / 60
+          )} minute(s) before trying again.`,
+        };
+      }
+
+      const valid = await verifyPasswordHash(password, candidateHash);
+      if (valid) {
+        clearFailures(key);
+        clearFailures(candidateKey);
+        return { ok: true, phone: phone10, role: candidateRole };
+      }
+
+      recordFailure(candidateKey, nowMs);
       return {
         ok: false,
         status: 401,
@@ -475,8 +509,16 @@ export function createPasswordAuthManager(
       };
     }
 
-    clearFailures(key);
-    return { ok: true, phone: phone10, role };
+    // Constant-work verification against dummy hash to reduce timing side channels
+    const dummyHash = await dummyHashPromise;
+    await verifyPasswordHash(password, dummyHash);
+    recordFailure(key, nowMs);
+    return {
+      ok: false,
+      status: 401,
+      error:
+        'Invalid mobile number or password. If you are new, use "New Registration", or use "Forgot Password" to receive a reset password on WhatsApp.',
+    };
   };
 
   const changePassword = async (

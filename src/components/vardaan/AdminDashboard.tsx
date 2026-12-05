@@ -23,7 +23,9 @@ import {
   getServiceLabel,
   ROLE_LABELS,
 } from '../../utils/vardaan';
+import { NewRequestDocumentInput } from '../../utils/customerHistory';
 import { AdminSettlementsTab } from './AdminSettlementsTab';
+import { AttachDocumentForm } from './AttachDocumentForm';
 
 interface AdminDashboardProps {
   currentAdminName: string;
@@ -40,6 +42,10 @@ interface AdminDashboardProps {
     requestId: string,
     patch: Partial<ServiceRequestRecord>
   ) => Promise<void>;
+  onAddRequestDocument: (
+    requestId: string,
+    payload: NewRequestDocumentInput
+  ) => Promise<{ ok: boolean; error?: string }>;
   onCreateSettlement: (record: PaymentSettlementRecord) => Promise<void>;
   onUpdateSettlementStatus: (
     settlementId: string,
@@ -61,6 +67,7 @@ export function AdminDashboard({
   nowMs,
   onUpdatePartnerStatus,
   onAssignRequest,
+  onAddRequestDocument,
   onCreateSettlement,
   onUpdateSettlementStatus,
   onDeleteSettlement,
@@ -812,6 +819,12 @@ export function AdminDashboard({
                     </ol>
                   </div>
                 )}
+
+                <AttachDocumentForm
+                  request={req}
+                  actorRole="admin"
+                  onAttachDocument={onAddRequestDocument}
+                />
               </article>
             );
           })}

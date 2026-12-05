@@ -855,6 +855,42 @@ async function startServer() {
     res.json({ ok: true, request: result.data });
   });
 
+  // Attach a Lab/Clinical Report, Prescription, or Medicine Bill to a customer's request
+  app.post('/api/requests/:requestId/documents', (req, res) => {
+    const { viaCookie, session } = resolveRequestSession(req);
+    if (viaCookie && !isSameOriginRequest(req)) {
+      res.status(403).json({ ok: false, error: 'Invalid request origin.' });
+      return;
+    }
+    if (!checkRateLimit(`req-doc:${req.ip || 'unknown'}`, 40, 15 * 60 * 1000)) {
+      res.status(429).json({
+        ok: false,
+        error: 'Too many document uploads. Please wait a few minutes.',
+      });
+      return;
+    }
+    const role = session ? normalizeAuthRole(session.role) : null;
+    if (!session || !role) {
+      res.status(401).json({
+        ok: false,
+        error: 'Verified sign-in required to attach medical records or bills.',
+      });
+      return;
+    }
+    const requestId = String(req.params.requestId || '').trim();
+    const result = vardaanStore.addRequestDocument(
+      requestId,
+      role,
+      session.phone,
+      req.body || {}
+    );
+    if (!result.ok) {
+      res.status(result.status).json({ ok: false, error: result.error });
+      return;
+    }
+    res.status(result.status).json({ ok: true, request: result.data });
+  });
+
   // Submit online UPI payment proof or partner COD settlement
   app.post('/api/settlements', (req, res) => {
     const { viaCookie, session } = resolveRequestSession(req);

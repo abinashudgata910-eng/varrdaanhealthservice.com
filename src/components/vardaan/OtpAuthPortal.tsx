@@ -148,13 +148,16 @@ export function OtpAuthPortal({
   const finishAuthenticatedLogin = async (
     cleanPhone: string,
     verification: WhatsAppLoginVerification,
-    serverUser?: VardaanUser | null
+    serverUser?: VardaanUser | null,
+    authenticatedRole?: UserRole
   ) => {
+    const targetRole: UserRole = authenticatedRole || serverUser?.role || selectedRole;
+
     const matched =
-      (serverUser && serverUser.role === selectedRole && serverUser.phone === cleanPhone
+      (serverUser && serverUser.role === targetRole && serverUser.phone === cleanPhone
         ? serverUser
         : undefined) ||
-      users.find((u) => u.phone === cleanPhone && u.role === selectedRole);
+      users.find((u) => u.phone === cleanPhone && u.role === targetRole);
     if (matched) {
       onLoginSuccess(
         {
@@ -167,7 +170,7 @@ export function OtpAuthPortal({
       return;
     }
 
-    if (selectedRole === 'admin') {
+    if (targetRole === 'admin') {
       const adminUser =
         users.find((u) => u.role === 'admin') || {
           uid: `admin-${cleanPhone}`,
@@ -184,7 +187,7 @@ export function OtpAuthPortal({
       return;
     }
 
-    if (selectedRole === 'customer') {
+    if (targetRole === 'customer') {
       const now = verification.verifiedAtMs;
       const quickCustomer: VardaanUser = {
         uid: `cust-${cleanPhone}`,
@@ -205,9 +208,9 @@ export function OtpAuthPortal({
     // Fallback for partner/doctor whose credentials verified on server on a brand-new device
     const now = verification.verifiedAtMs;
     const restoredPartner: VardaanUser = {
-      uid: `${selectedRole.slice(0, 4)}-${cleanPhone}`,
-      role: selectedRole,
-      fullName: `${ROLE_LABELS[selectedRole]} ${cleanPhone.slice(-4)}`,
+      uid: `${targetRole.slice(0, 4)}-${cleanPhone}`,
+      role: targetRole,
+      fullName: `${ROLE_LABELS[targetRole]} ${cleanPhone.slice(-4)}`,
       phone: cleanPhone,
       phoneVerified: true,
       email: firebaseEmail || '',
@@ -311,7 +314,8 @@ export function OtpAuthPortal({
           authMethod: 'password',
           verifiedAtMs: res.verifiedAtMs || Date.now(),
         },
-        res.user
+        res.user,
+        res.role
       );
     } catch {
       setAuthError('Unable to reach authentication server. Please try again.');
@@ -855,7 +859,7 @@ export function OtpAuthPortal({
                 </button>
 
                 <p className="text-center text-xs text-slate-500">
-                  Once signed in, your account stays active on this device until you explicitly click Sign Out.
+                  Already registered in the past? Sign in anytime with your registered 10-digit mobile number and password. Your account stays active on this device until you click Sign Out.
                 </p>
               </form>
             )}

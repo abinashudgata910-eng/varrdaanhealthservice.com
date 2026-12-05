@@ -268,6 +268,41 @@ test('persisted salted hash store survives server restart without storing plaint
     const mgr2 = createPasswordAuthManager(() => ({}), { hashStorePath: storePath });
     const login = await mgr2.authenticateWithPassword('doctor', '9437188011', 'GynecDoc#2026');
     assert.equal(login.ok, true);
+
+    // Returning partner who forgot to switch off Customer tab still authenticates into their real registered role
+    const crossRoleLogin = await mgr2.authenticateWithPassword(
+      'customer',
+      '9437188011',
+      'GynecDoc#2026'
+    );
+    assert.equal(crossRoleLogin.ok, true);
+    if (crossRoleLogin.ok) {
+      assert.equal(crossRoleLogin.role, 'doctor');
+      assert.equal(crossRoleLogin.phone, '9437188011');
+    }
+
+    // Wrong password on cross-role tab MUST fail with generic 401
+    const wrongCross = await mgr2.authenticateWithPassword(
+      'customer',
+      '9437188011',
+      'WrongPass#2026'
+    );
+    assert.equal(wrongCross.ok, false);
+
+    // Admin NEVER auto-escalates from a non-admin role tab
+    await mgr2.claimAdminPassword('9861312048', 'AdminSuper#2026');
+    const adminFromCustomerTab = await mgr2.authenticateWithPassword(
+      'customer',
+      '9861312048',
+      'AdminSuper#2026'
+    );
+    assert.equal(adminFromCustomerTab.ok, false);
+    const adminFromAdminTab = await mgr2.authenticateWithPassword(
+      'admin',
+      '9861312048',
+      'AdminSuper#2026'
+    );
+    assert.equal(adminFromAdminTab.ok, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

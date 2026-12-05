@@ -185,6 +185,47 @@ export async function updateServiceRequestApi(
   }
 }
 
+export async function addRequestDocumentApi(
+  requestId: string,
+  payload: {
+    category: 'report' | 'prescription' | 'medicine_bill';
+    title: string;
+    notes?: string;
+    amountInr?: number | string;
+    billNumber?: string;
+    fileName?: string;
+    fileDataUrl?: string;
+  },
+  sessionToken: string | null
+): Promise<{ ok: boolean; request?: ServiceRequestRecord; error?: string }> {
+  try {
+    const res = await fetch(
+      `/api/requests/${encodeURIComponent(requestId)}/documents`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(sessionToken),
+        body: JSON.stringify(payload),
+      }
+    );
+    const data = (await res.json()) as {
+      ok?: boolean;
+      request?: ServiceRequestRecord;
+      error?: string;
+    };
+    return {
+      ok: Boolean(res.ok && data.ok),
+      request: data.request,
+      error: data.error,
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Unable to reach server to attach medical record or bill.',
+    };
+  }
+}
+
 export async function createSettlementApi(
   record: PaymentSettlementRecord,
   sessionToken: string | null

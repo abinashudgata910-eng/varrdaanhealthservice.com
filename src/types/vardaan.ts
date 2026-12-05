@@ -44,12 +44,36 @@ export interface WhatsAppLoginVerification {
   verifiedAtMs: number;
 }
 
+export type RequestDocumentCategory = 'report' | 'prescription' | 'medicine_bill';
+
+export interface RequestDocumentRecord {
+  documentId: string;
+  requestId: string;
+  category: RequestDocumentCategory;
+  title: string;
+  notes?: string;
+  amountInr?: number;
+  billNumber?: string;
+  fileName?: string;
+  fileDataUrl?: string;
+  uploadedByUid: string;
+  uploadedByName: string;
+  uploadedByRole: UserRole;
+  createdAtMs: number;
+}
+
 export interface RequestActivityFootprint {
   timestampMs: number;
   actorUid: string;
   actorName: string;
   actorRole: UserRole;
-  action: 'created' | 'accepted' | 'assigned_by_admin' | 'status_updated' | 'cancelled';
+  action:
+    | 'created'
+    | 'accepted'
+    | 'assigned_by_admin'
+    | 'status_updated'
+    | 'document_added'
+    | 'cancelled';
   status: RequestStatus;
   note?: string;
 }
@@ -92,6 +116,7 @@ export interface ServiceRequestRecord {
   longitude?: number;
   notes: string;
   prescriptionPhotoDataUrl?: string;
+  documents?: RequestDocumentRecord[];
   paymentMethod?: PaymentMethod;
   status: RequestStatus;
   assignedPartnerId: string;

@@ -287,3 +287,110 @@ test('all 5 customer request types (home treatment, delivery, dr consultation, i
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('reports, prescriptions, and medicine bills persist across restarts, enforce strict authorization, and appear in customer history', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vardaan-docs-'));
+  const storePath = path.join(tmpDir, 'vardaan-store.json');
+
+  try {
+    const store1 = createVardaanStore({ storePath });
+    const dp = store1.upsertAuthenticatedUserProfile('delivery_partner', '9437440001', {
+      fullName: 'Rider Kiran',
+      drivingLicenseNumber: 'OD02-440001',
+    });
+    const otherDp = store1.upsertAuthenticatedUserProfile('delivery_partner', '9437440002', {
+      fullName: 'Rider Other',
+      drivingLicenseNumber: 'OD02-440002',
+    });
+    store1.updatePartnerStatusByAdmin(dp.data!.uid, 'approved');
+    store1.updatePartnerStatusByAdmin(otherDp.data!.uid, 'approved');
+
+    store1.createServiceRequest({
+      requestId: 'VH-DOC-100',
+      customerName: 'Meera Nayak',
+      customerPhone: '9437440099',
+      serviceType: 'medicine_delivery',
+      address: 'Plot 21, Kharavel Nagar',
+      pincode: '751001',
+    });
+
+    // Rider Kiran accepts exclusively
+    const accepted = store1.acceptRequestExclusively('VH-DOC-100', 'delivery_partner', '9437440001');
+    assert.equal(accepted.ok, true);
+
+    // Unassigned Rider Other is blocked (403)
+    const blockedOther = store1.addRequestDocument('VH-DOC-100', 'delivery_partner', '9437440002', {
+      category: 'medicine_bill',
+      title: 'Unauthorized Bill',
+      amountInr: 200,
+    });
+    assert.equal(blockedOther.ok, false);
+    assert.equal(blockedOther.status, 403);
+
+    // Customer cannot forge a medicine bill or lab report (403)
+    const blockedCustBill = store1.addRequestDocument('VH-DOC-100', 'customer', '9437440099', {
+      category: 'medicine_bill',
+      title: 'Forged Bill',
+      amountInr: 10,
+    });
+    assert.equal(blockedCustBill.ok, false);
+    assert.equal(blockedCustBill.status, 403);
+
+    // Unsafe HTML/script data URL is rejected (400)
+    const badUrl = store1.addRequestDocument('VH-DOC-100', 'admin', '9861312048', {
+      category: 'report',
+      title: 'Bad Report',
+      fileDataUrl: 'data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==',
+    });
+    assert.equal(badUrl.ok, false);
+    assert.equal(badUrl.status, 400);
+
+    // Accepted Delivery Partner attaches Medicine Bill -> 201
+    const billRes = store1.addRequestDocument('VH-DOC-100', 'delivery_partner', '9437440001', {
+      category: 'medicine_bill',
+      title: 'Vardaan Pharmacy Bill',
+      amountInr: 640,
+      billNumber: 'INV-640',
+      notes: 'Telma 40mg + Vitamin D3',
+    });
+    assert.equal(billRes.ok, true);
+    assert.equal(billRes.status, 201);
+
+    // Admin attaches Lab Report and Prescription -> 201
+    const repRes = store1.addRequestDocument('VH-DOC-100', 'admin', '9861312048', {
+      category: 'report',
+      title: 'Complete Blood Count Report',
+      notes: 'Hemoglobin 13.4 g/dL, WBC Normal',
+    });
+    assert.equal(repRes.ok, true);
+
+    const rxRes = store1.addRequestDocument('VH-DOC-100', 'admin', '9861312048', {
+      category: 'prescription',
+      title: 'Dr. Follow-up Prescription',
+      notes: 'Continue Telma 40mg OD',
+    });
+    assert.equal(rxRes.ok, true);
+
+    // Reload from disk (simulates returning customer signing back in later)
+    const store2 = createVardaanStore({ storePath });
+    const custState = store2.getScopedStateForSession({
+      role: 'customer',
+      phone: '9437440099',
+    });
+    const custReq = custState.requests.find((r) => r.requestId === 'VH-DOC-100');
+    assert.ok(custReq);
+    assert.equal(custReq?.documents?.length, 3);
+    assert.ok(custReq?.documents?.some((d) => d.category === 'medicine_bill' && d.amountInr === 640));
+    assert.ok(custReq?.documents?.some((d) => d.category === 'report'));
+    assert.ok(custReq?.documents?.some((d) => d.category === 'prescription'));
+
+    // Unrelated customer does NOT see this request or its documents
+    const otherCust = store2.getScopedStateForSession({
+      role: 'customer',
+      phone: '9437440088',
+    });
+    assert.equal(otherCust.requests.some((r) => r.requestId === 'VH-DOC-100'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

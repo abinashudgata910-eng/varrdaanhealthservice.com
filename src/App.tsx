@@ -64,8 +64,10 @@ import {
   isRequestVisibleToUser,
   isValidDoctorDepartment,
 } from './utils/dispatchRouting';
+import { NewRequestDocumentInput } from './utils/customerHistory';
 import {
   acceptServiceRequestApi,
+  addRequestDocumentApi,
   createServiceRequestApi,
   createSettlementApi,
   deleteSettlementApi,
@@ -1508,6 +1510,33 @@ function VardaanHealthApp() {
     [currentUserUid, requests, users, whatsappSessionToken]
   );
 
+  const handleAddRequestDocument = useCallback(
+    async (
+      requestId: string,
+      payload: NewRequestDocumentInput
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const serverRes = await addRequestDocumentApi(
+        requestId,
+        payload,
+        whatsappSessionToken
+      );
+      if (!serverRes.ok || !serverRes.request) {
+        return {
+          ok: false,
+          error:
+            serverRes.error ||
+            'Unable to attach this document to customer history.',
+        };
+      }
+      const updatedReq = serverRes.request;
+      setRequests((prev) =>
+        prev.map((r) => (r.requestId === updatedReq.requestId ? updatedReq : r))
+      );
+      return { ok: true };
+    },
+    [whatsappSessionToken]
+  );
+
   const handleCreateSettlement = useCallback(
     async (record: PaymentSettlementRecord) => {
       setSettlements((prev) => [record, ...prev]);
@@ -1726,6 +1755,7 @@ function VardaanHealthApp() {
               onUpdatePartnerStatus={handleUpdatePartnerStatus}
               onAcceptRequest={(reqId) => handleAcceptRequest(reqId, currentUser)}
               onUpdateRequest={handleUpdateRequest}
+              onAddRequestDocument={handleAddRequestDocument}
               onCreateSettlement={handleCreateSettlement}
               onUpdateSettlementStatus={handleUpdateSettlementStatus}
               onDeleteSettlement={handleDeleteSettlement}

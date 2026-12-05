@@ -9,6 +9,7 @@ import type {
   ApprovalStatus,
   DoctorDepartment,
   PaymentSettlementRecord,
+  RequestDocumentRecord,
   RequestStatus,
   ServiceRequestRecord,
   ServiceType,
@@ -16,6 +17,11 @@ import type {
   UserRole,
   VardaanUser,
 } from '../types/vardaan.ts';
+import {
+  DOCUMENT_CATEGORY_LABELS,
+  validateNewDocumentInput,
+} from '../utils/customerHistory.ts';
+import type { NewRequestDocumentInput } from '../utils/customerHistory.ts';
 import {
   appendStatusFootprint,
   buildAcceptRequestPatch,
@@ -118,6 +124,7 @@ function cloneSeeds(): PersistedVardaanStore {
     users: SEED_USERS.map((u) => ({ ...u })),
     requests: SEED_SERVICE_REQUESTS.map((r) => ({
       ...r,
+      documents: r.documents ? r.documents.map((d) => ({ ...d })) : undefined,
       activityLog: r.activityLog ? r.activityLog.map((a) => ({ ...a })) : undefined,
     })),
     settlements: SEED_SETTLEMENTS.map((s) => ({ ...s })),
@@ -652,6 +659,135 @@ export function createVardaanStore(options?: { storePath?: string }) {
   };
 
   /**
+   * Attaches a Report, Prescription, or Medicine Bill to a service request so it appears
+   * in the customer's History tab.
+   * Authorization: ONLY Admin, OR an approved Partner/Doctor exclusively assigned/accepted
+   * on this request, OR the owning Customer (prescriptions only).
+   */
+  const addRequestDocument = (
+    requestId: string,
+    sessionRole: UserRole,
+    sessionPhone: string,
+    rawInput: Partial<NewRequestDocumentInput>
+  ): StoreActionResult<ServiceRequestRecord> => {
+    const existing = state.requests.find((r) => r.requestId === requestId);
+    if (!existing) {
+      return { ok: false, status: 404, error: 'Service request not found.' };
+    }
+
+    const cleanPhone = normalizeIndianPhone(sessionPhone);
+    if (!cleanPhone) {
+      return { ok: false, status: 400, error: 'Invalid session mobile number.' };
+    }
+
+    const actor: VardaanUser =
+      findUserByRoleAndPhone(sessionRole, cleanPhone) || {
+        uid: `${sessionRole.slice(0, 4)}-${cleanPhone}`,
+        role: sessionRole,
+        fullName:
+          sessionRole === 'admin'
+            ? 'Vardaan Admin Desk'
+            : `${ROLE_LABELS[sessionRole]} ${cleanPhone.slice(-4)}`,
+        phone: cleanPhone,
+        phoneVerified: true,
+        email: '',
+        approvalStatus: sessionRole === 'admin' || sessionRole === 'customer' ? 'approved' : 'pending',
+        createdAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      };
+
+    const isAdmin = sessionRole === 'admin';
+    const isOwningCustomer =
+      sessionRole === 'customer' &&
+      String(existing.customerPhone || '').replace(/\D/g, '').slice(-10) === cleanPhone;
+    const isAssignedClinicianOrPartner =
+      actor.approvalStatus === 'approved' &&
+      (existing.acceptedByUid === actor.uid ||
+        existing.assignedPartnerId === actor.uid ||
+        existing.assignedDoctorId === actor.uid);
+
+    if (!isAdmin && !isAssignedClinicianOrPartner && !isOwningCustomer) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'You are not authorized to attach reports, prescriptions, or bills to this request.',
+      };
+    }
+
+    const validated = validateNewDocumentInput(rawInput);
+    if (!validated.ok) {
+      return { ok: false, status: 400, error: validated.error };
+    }
+
+    if (isOwningCustomer && validated.normalized.category !== 'prescription') {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Customers can only upload their own prescriptions. Reports and bills are issued by Vardaan doctors, partners, or Admin.',
+      };
+    }
+
+    const existingDocs = Array.isArray(existing.documents) ? existing.documents : [];
+    if (existingDocs.length >= 25) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Maximum document limit (25) reached for this request.',
+      };
+    }
+
+    const safeFileDataUrl = sanitizeOptionalImageDataUrl(validated.normalized.fileDataUrl);
+    if (validated.normalized.fileDataUrl && !safeFileDataUrl) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Attached file must be a valid PNG, JPEG, WebP, or SVG image under 200KB.',
+      };
+    }
+
+    const now = Date.now();
+    const docRecord: RequestDocumentRecord = {
+      documentId: `DOC-${now}-${Math.floor(100 + Math.random() * 900)}`,
+      requestId: existing.requestId,
+      category: validated.normalized.category,
+      title: validated.normalized.title,
+      notes: validated.normalized.notes,
+      amountInr: validated.normalized.amountInr,
+      billNumber: validated.normalized.billNumber,
+      fileName: validated.normalized.fileName,
+      fileDataUrl: safeFileDataUrl,
+      uploadedByUid: actor.uid,
+      uploadedByName: actor.fullName,
+      uploadedByRole: actor.role,
+      createdAtMs: now,
+    };
+
+    const nextActivityLog = appendStatusFootprint(
+      existing,
+      actor,
+      existing.status,
+      'document_added',
+      `Attached ${DOCUMENT_CATEGORY_LABELS[docRecord.category]}: "${docRecord.title}"${
+        typeof docRecord.amountInr === 'number' ? ` (₹${docRecord.amountInr})` : ''
+      }.`,
+      now
+    );
+
+    const updated: ServiceRequestRecord = {
+      ...existing,
+      documents: [docRecord, ...existingDocs],
+      activityLog: nextActivityLog,
+      updatedAtMs: now,
+    };
+
+    state.requests = state.requests.map((r) =>
+      r.requestId === requestId ? updated : r
+    );
+    persistToDisk();
+    return { ok: true, status: 201, data: updated };
+  };
+
+  /**
    * Creates a customer UPI payment proof or partner COD settlement record.
    */
   const createSettlement = (
@@ -861,11 +997,16 @@ export function createVardaanStore(options?: { storePath?: string }) {
       .filter((r) => isRequestVisibleToUser(r, effectiveUser))
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
+    const visibleRequestIds = new Set(visibleRequests.map((r) => r.requestId));
+
     const visibleSettlements = state.settlements
       .filter(
         (s) =>
           s.submittedByUid === effectiveUser.uid ||
-          s.submittedByPhone === cleanPhone
+          s.submittedByPhone === cleanPhone ||
+          (session.role === 'customer' &&
+            s.settlementType === 'customer_online_upi' &&
+            visibleRequestIds.has(s.requestId))
       )
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
 
@@ -887,6 +1028,7 @@ export function createVardaanStore(options?: { storePath?: string }) {
     createServiceRequest,
     acceptRequestExclusively,
     updateServiceRequest,
+    addRequestDocument,
     createSettlement,
     updateSettlementByAdmin,
     deleteSettlementByAdmin,
